@@ -278,7 +278,7 @@ object Gains {
             .sortedBy { it.date }
 
         return if (asset.kind == AssetKind.PROPERTY) {
-            propertyDetail(asset, ccy, converter, valuationPositions, taxRule, stmts)
+            propertyDetail(asset, ccy, valuationPositions, taxRule, stmts)
         } else {
             securityDetail(
                 asset, ccy, converter, market, today, valuationPositions, taxRule, stmts,
@@ -287,11 +287,10 @@ object Gains {
         }
     }
 
-    /** Property detail: declaration-valued (no price, no periods), gains measured from the first estimate. */
+    /** Property detail: declaration-valued (no price, no periods), gains measured from its basis (D58). */
     private fun propertyDetail(
         asset: Asset,
         ccy: String,
-        converter: Converter,
         valuationPositions: List<Position>,
         taxRule: String?,
         stmts: List<Tx>,
@@ -300,12 +299,8 @@ object Gains {
         if (positions.isEmpty()) return null // declared but unvalued
         val value = positions.sumOf { it.gross }
         val bases = positions.mapNotNull { it.costBasis }
-        // Purchase / initial value: the engine's basis if tracked, else the first declared value.
-        val purchaseRef = when {
-            bases.isNotEmpty() -> bases.sum()
-            stmts.isNotEmpty() -> stmts.first().let { converter.convert(it.amount.amount.toDouble(), it.amount.ccy, ccy, it.date) }
-            else -> null
-        }
+        // Purchase reference: the engine's property basis, the paid cost or else the first estimate (D58).
+        val purchaseRef = bases.takeIf { it.isNotEmpty() }?.sum()
         return AssetDetail(
             assetId = asset.id, name = asset.name, ticker = asset.ticker, isin = asset.isin,
             assetCcy = asset.ccy, referenceCcy = ccy,

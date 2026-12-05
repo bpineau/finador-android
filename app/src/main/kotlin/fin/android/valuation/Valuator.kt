@@ -148,9 +148,8 @@ internal class Valuer(
             )
         }
 
-        // 2. properties, valued by their latest statement.
-        for (p in statementPairs()) {
-            if (p.asset.kind != AssetKind.PROPERTY) continue
+        // 2. properties, valued by their latest statement (at cost until the first one, D58).
+        for (p in propertyPairs()) {
             val gross = statementValue(p.account.id, p.asset)
             val tax = propertyTax(p.account, p.asset, gross)
             positions += Position(
@@ -165,7 +164,8 @@ internal class Valuer(
                 gross = gross,
                 tax = tax,
                 net = gross - tax,
-                costBasis = if (p.account.tax is TaxRule.Gains) propertyBasis(p.account.id, p.asset.id) else null,
+                // Whatever the envelope's rule: the asset detail shows it as the purchase reference.
+                costBasis = propertyBasis(p.account.id, p.asset.id).first,
             )
         }
 
@@ -285,21 +285,22 @@ internal class Valuer(
     // Sorted once (was re-sorted on every helper call, incl. per dividend ex-date).
     private val sortedTxs: List<Tx> = book.txs.values.sortedWith(compareBy({ it.date }, { it.id }))
 
-    // ---- statement pairs (value.go) ----
+    // ---- property pairs (value.go) ----
 
-    private class StatementPair(val account: Account, val asset: Asset)
+    private class PropertyPair(val account: Account, val asset: Asset)
 
-    /** Distinct (account, asset) couples with at least one statement dated ≤ at, first-seen. */
-    private fun statementPairs(): List<StatementPair> {
+    /** Distinct (account, property) couples bought or declared by `at`, first-seen. */
+    private fun propertyPairs(): List<PropertyPair> {
         val seen = HashSet<Pair<String, String?>>()
-        val out = mutableListOf<StatementPair>()
+        val out = mutableListOf<PropertyPair>()
         for (t in sortedTxs) {
-            if (t.date.isAfter(at) || t.kind != TxKind.statement || t.asset == null) continue
+            if (t.date.isAfter(at) || (t.kind != TxKind.statement && t.kind != TxKind.buy) || t.asset == null) continue
             val k = t.account to t.asset
             if (!seen.add(k)) continue
             val acc = book.accounts[t.account] ?: continue
             val asset = book.assets[t.asset] ?: continue
-            out += StatementPair(acc, asset)
+            if (asset.kind != AssetKind.PROPERTY) continue
+            out += PropertyPair(acc, asset)
         }
         return out
     }
@@ -329,12 +330,13 @@ internal class Valuer(
         return positionBasis(h.account.id, h.asset.id)
     }
 
+    /** The latest estimate; before any, the paid acquisition cost (0 when none was paid). */
     private fun statementValue(acc: String, asset: Asset): Double {
-        val tx = lastStatement(acc, asset.id) ?: return 0.0
+        val tx = lastStatement(acc, asset.id) ?: return propertyBasis(acc, asset.id).first
         return toRef(tx.amount.amount.toDouble(), tx.amount.ccy, at, describeTx(tx))
     }
 
-    private fun lastStatement(acc: String, asset: String): Tx? {
+    private fun lastStatement(acc: String, asset: String?): Tx? {
         var last: Tx? = null
         for (t in sortedTxs) {
             if (t.date.isAfter(at) || t.kind != TxKind.statement || t.account != acc || t.asset != asset) continue
@@ -382,16 +384,39 @@ internal class Valuer(
         return basis
     }
 
-    /** property gains are measured from the FIRST known estimate. */
+    /** The envelope's rule applied to the declared property value, gains measured from [propertyBasis]. */
     private fun propertyTax(acc: Account, asset: Asset, gross: Double): Double = when (acc.tax) {
         is TaxRule.None -> 0.0
         is TaxRule.Value -> gross * rate(acc.tax)
-        is TaxRule.Gains -> maxOf(0.0, gross - propertyBasis(acc.id, asset.id)) * rate(acc.tax)
+        is TaxRule.Gains -> maxOf(0.0, gross - propertyBasis(acc.id, asset.id).first) * rate(acc.tax)
     }
 
-    private fun propertyBasis(acc: String, asset: String): Double {
-        val first = firstStatement(acc, asset) ?: return 0.0
-        return toRef(first)
+    /**
+     * The property's basis and whether it was paid (Go `propertyBasis`, D58). A paid buy on or
+     * before the first estimate makes the buys and sells up to that date the basis, and those
+     * trades are already in the envelope's basis (second = true). Otherwise the first estimate is
+     * the acquisition (D8), and 0 before any.
+     */
+    private fun propertyBasis(acc: String, asset: String): Pair<Double, Boolean> {
+        val first = firstStatement(acc, asset)
+        val cutoff = first?.date ?: at
+        var basis = 0.0
+        var paid = false
+        for (t in sortedTxs) {
+            if (t.date.isAfter(cutoff)) break
+            if (t.account != acc || t.asset != asset) continue
+            when (t.kind) {
+                TxKind.buy -> {
+                    paid = paid || t.amount.amount.signum() > 0
+                    basis += toRef(t)
+                }
+                TxKind.sell -> basis -= toRef(t)
+                else -> {}
+            }
+        }
+        if (paid) return maxOf(0.0, basis) to true
+        if (first == null) return 0.0 to false
+        return toRef(first) to false
     }
 
     // ---- exact envelope tax (value.go) ----
@@ -403,7 +428,8 @@ internal class Valuer(
     }
 
     /** buys − sells + fees, plus the declared cash (counted in gross, never a gain) and the
-     *  property first estimates; clamped to 0. Mirrors Go `value.go accountBasis` (D29). */
+     *  first estimate of each property adopted without a paid purchase (D58); clamped to 0.
+     *  Mirrors Go `value.go accountBasis` (D29). */
     private fun accountBasis(acc: Account): Double {
         var basis = 0.0
         for (t in sortedTxs) {
@@ -416,10 +442,10 @@ internal class Valuer(
             basis += sign * toRef(t)
         }
         basis += cashValue(acc)
-        for (p in statementPairs()) {
-            if (p.account.id != acc.id || p.asset.kind != AssetKind.PROPERTY) continue
-            val first = firstStatement(acc.id, p.asset.id) ?: continue
-            basis += toRef(first)
+        for (p in propertyPairs()) {
+            if (p.account.id != acc.id) continue
+            val (opening, paid) = propertyBasis(acc.id, p.asset.id)
+            if (!paid) basis += opening // a paid purchase is among the trades above
         }
         return maxOf(0.0, basis)
     }
@@ -428,15 +454,16 @@ internal class Valuer(
 
     /**
      * The declared balance: anchor on the last pure-cash statement ≤ at, then the deposits and
-     * withdrawals that follow it. Trades, dividends and fees never move it (D29).
+     * withdrawals that follow it. Trades, dividends and fees never move it (D29). A superseded
+     * statement is never converted, so it needs no rate at its date.
      */
     private fun cashValue(acc: Account): Double {
         var balance = 0.0
         var anchor: LocalDate? = null
-        for (t in sortedTxs) {
-            if (t.date.isAfter(at) || t.account != acc.id || t.asset != null || t.kind != TxKind.statement) continue
-            balance = convert(t.amount.amount.toDouble(), t.amount.ccy, acc.ccy, t.date, describeTx(t))
-            anchor = t.date
+        val last = lastStatement(acc.id, null)
+        if (last != null) {
+            balance = convert(last.amount.amount.toDouble(), last.amount.ccy, acc.ccy, last.date, describeTx(last))
+            anchor = last.date
         }
         for (t in sortedTxs) {
             if (t.date.isAfter(at) || t.account != acc.id) continue
@@ -448,6 +475,7 @@ internal class Valuer(
             }
             balance += sign * convert(t.amount.amount.toDouble(), t.amount.ccy, acc.ccy, t.date, describeTx(t))
         }
+        if (balance == 0.0) return 0.0
         return toRef(balance, acc.ccy, at, "${acc.name} cash")
     }
 

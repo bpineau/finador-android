@@ -473,6 +473,14 @@ internal class SeriesBuilder(
 
         var stmt: Money? = null // last seen statement (property/unpriced security)
         var stmtQty = 0.0 // quantity held when [stmt] was taken (per-share scaling of the NAV observation)
+
+        /**
+         * A property bought in the ledger before its first estimate: its paid cost, carried as its
+         * value until that estimate (Go `paidOpening`, D58). [opening] sums the buys and sells
+         * replayed before it; [paidOpening] says one of those buys was paid.
+         */
+        var opening = 0.0
+        var paidOpening = false
     }
 
     private inner class AccountState(val accId: String, val ccyAcc: String) {
@@ -540,6 +548,13 @@ internal class SeriesBuilder(
                         return
                     }
                     val asset = p.asset
+                    if (asset.kind == AssetKind.PROPERTY && p.stmt == null) {
+                        // Carried at cost until the first estimate (Go D58).
+                        p.opening += sign * disp
+                        p.paidOpening = p.paidOpening || (t.kind == TxKind.buy && t.amount.amount.signum() > 0)
+                        addFlow(flows, t.date, sign * disp, collect)
+                        return
+                    }
                     val qtyBefore = maxOf(0.0, p.qty) // a sell moves no more market value than was held
 
                     if (asset.kind != AssetKind.PROPERTY) {
@@ -618,7 +633,11 @@ internal class SeriesBuilder(
                     val p = pair(t.account, t.asset) ?: return
                     val asset = p.asset
                     val isFirstStmt = p.stmt == null
-                    val prevHeld = if (isFirstStmt) 0.0 else toRef(p.stmt!!.amount.toDouble(), p.stmt!!.ccy, t.date)
+                    val prevHeld = when {
+                        !isFirstStmt -> toRef(p.stmt!!.amount.toDouble(), p.stmt!!.ccy, t.date)
+                        p.paidOpening -> maxOf(0.0, p.opening) // the cost the property was carried at
+                        else -> 0.0
+                    }
                     p.stmt = t.amount
                     // The END-OF-DAY quantity: applyDay has already replayed the day's trades, so
                     // this is the quantity the statement's total is spread over, exactly as
@@ -670,7 +689,9 @@ internal class SeriesBuilder(
                 val asset = p.asset
                 var v = 0.0
                 if (asset.kind == AssetKind.PROPERTY) {
-                    p.stmt?.let { v = toRef(it.amount.toDouble(), it.ccy, d) }
+                    val s = p.stmt
+                    if (s != null) v = toRef(s.amount.toDouble(), s.ccy, d)
+                    else if (p.paidOpening) v = maxOf(0.0, p.opening)
                 } else if (p.qty > 0) {
                     // Same fallback chain as Valuator.positionValue: market close → last
                     // statement (a NAV observation, scaled per share) → cost basis.

@@ -392,6 +392,10 @@ Each of these cost real debugging once. Symptom, cause, what to do.
   observation scaled per share when the quantity changed since -> cost basis. The first statement of
   a position BOUGHT in the ledger (basis > 0) is a NAV observation (performance), not an adoption
   flow; only a declared holding (basis == 0) adopts.
+- **A property bought in the ledger shows as worth 0, or owes no tax.** It must not (Go D58). A
+  paid buy on or before its first estimate carries it at cost until that estimate, and that cost
+  is its latent-tax basis, counted once in the envelope. Without a paid buy, the first estimate is
+  the acquisition. `Valuer.propertyBasis` and the series walker's `opening` apply the same rule.
 - **A merge or save rewrote lines it should not have.** `Ledger.toBytes()` is diff-on-save: existing
   record lines are re-emitted verbatim, only new records are sealed and the trailer re-sealed.
   `merge` re-seals the whole chain, matching Go.

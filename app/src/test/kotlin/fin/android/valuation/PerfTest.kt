@@ -376,6 +376,31 @@ class PerfTest {
     }
 
     /**
+     * Mirrors the series half of value_test.go TestPropertyPurchaseAndFirstEstimateCountOnce (D58):
+     * bought for 90 on 03-01, estimated 100 on 03-02 and 150 on 03-03. The purchase day is worth its
+     * cost (not 0, which read as a -100 % day), and the flows add up to the 150 declared: the 90
+     * paid, then each estimate's change over the value carried before it.
+     */
+    @Test fun seriesCarriesBoughtPropertyAtCostUntilEstimated() {
+        val accounts = mapOf("env" to Account("env", "Envelope", "EUR", TaxRule.Gains(BigDecimal("0.20"))))
+        val assets = mapOf("property" to Asset("property", AssetKind.PROPERTY, "House", ccy = "EUR"))
+        val txs = listOf(
+            tx("2026-03-02", "env", "property", TxKind.statement, amount = eur("100")),
+            tx("2026-03-01", "env", "property", TxKind.buy, "1", eur("90")),
+            tx("2026-03-03", "env", "property", TxKind.statement, amount = eur("150")),
+        ).associateBy { it.id }
+        val book = Book(accounts = accounts, assets = assets, txs = txs, config = mapOf("currency" to "EUR"))
+        val series = SeriesBuilder(book, MarketData(), "EUR").build(d("2026-02-28"), d("2026-03-03"))
+        assertEquals(90.0, series.points[1].close, tol)
+        assertEquals(150.0, series.points.last().close, tol)
+        assertEquals(
+            listOf(d("2026-03-01") to 90.0, d("2026-03-02") to 10.0, d("2026-03-03") to 50.0),
+            series.flows.map { it.date to it.amount },
+        )
+        assertEquals(0.0, Perf.twr(series.points, series.flows), tol)
+    }
+
+    /**
      * The flow-neutralization integration test on the rich valuation fixture
      * (mirror of value_test.go / series_test.go `valuationBook`). The whole-book
      * series endpoint must match the Go gross at 2026-06-05 (479840), and the

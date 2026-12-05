@@ -430,4 +430,63 @@ class ValuatorTest {
         // per-envelope tax, which both implementations now sum by sorted account id.
     }
 
+    /**
+     * Mirrors value_test.go TestPropertyPurchaseAndFirstEstimateCountOnce (D58): a property bought
+     * for 90 the day before its first estimate (100), then estimated at 150, in a gains:20%
+     * envelope. Before the estimate it is carried at its paid cost; the cost, not the estimate, is
+     * the basis, counted once: tax = (150 − 90) × 20% = 12, on the line and in the total.
+     */
+    @Test fun propertyPurchaseAndFirstEstimateCountOnce() {
+        val book = propertyPurchaseBook()
+        val before = Valuator.value(book, MarketData(), at = d("2026-03-01"))
+        assertEquals(90.0, before.gross, tol)
+        val v = Valuator.value(book, MarketData(), at = d("2026-03-03"))
+        assertEquals(150.0, v.gross, tol)
+        assertEquals(12.0, v.tax, tol)
+        val line = v.positions.single { it.kind == "property" }
+        assertEquals(12.0, line.tax, tol)
+        assertEquals(90.0, line.costBasis!!, tol)
+        assertNull(v.taxNote)
+    }
+
+    /**
+     * Mirrors TestPropertyWithBuyNotDoubleCounted, and now its tax too: the 400000 buy dated with
+     * the first estimate is the basis, once, so Immo owes (450000 − 400000) × 30% = 15000 instead
+     * of nothing (the basis used to count both the buy and the estimate).
+     */
+    @Test fun propertyBuyBesideFirstEstimateIsTheBasisOnce() {
+        val (book, market) = valuationBook()
+        val book2 = withTx(book, tx("2026-01-01", "immo", "maison", TxKind.buy, "1", eur("400000")))
+        val v = Valuator.value(book2, market, at = d("2026-06-05"), byGroup = false)
+        val alone = Valuator.value(book, market, at = d("2026-06-05"), byGroup = false)
+        assertEquals(alone.tax, v.tax, tol)
+    }
+
+    /**
+     * Mirrors fxmissing_test.go TestValueOnlyNeedsFXForTheCurrentCashBalance: a superseded USD
+     * cash statement needs no rate (the next EUR statement replaces it), so nothing is missing.
+     */
+    @Test fun valueOnlyNeedsFxForTheCurrentCashBalance() {
+        val accounts = mapOf("sav" to Account("sav", "Savings", "EUR", TaxRule.None))
+        val txs = listOf(
+            tx("2026-01-01", "sav", null, TxKind.statement, amount = Money(BigDecimal("20"), "USD")),
+            tx("2026-01-02", "sav", null, TxKind.statement, amount = eur("75")),
+            tx("2026-01-03", "sav", null, TxKind.deposit, amount = eur("5")),
+        ).associateBy { it.id }
+        val book = Book(accounts = accounts, assets = emptyMap(), txs = txs, config = mapOf("currency" to "EUR"))
+        val v = Valuator.value(book, MarketData(), at = d("2026-01-03"))
+        assertEquals(80.0, v.gross, tol)
+        assertNull(v.taxNote)
+    }
+
+    private fun propertyPurchaseBook(): Book {
+        val accounts = mapOf("env" to Account("env", "Envelope", "EUR", TaxRule.Gains(BigDecimal("0.20"))))
+        val assets = mapOf("property" to Asset("property", AssetKind.PROPERTY, "House", ccy = "EUR"))
+        val txs = listOf(
+            tx("2026-03-02", "env", "property", TxKind.statement, amount = eur("100")),
+            tx("2026-03-01", "env", "property", TxKind.buy, "1", eur("90")),
+            tx("2026-03-03", "env", "property", TxKind.statement, amount = eur("150")),
+        ).associateBy { it.id }
+        return Book(accounts = accounts, assets = assets, txs = txs, config = mapOf("currency" to "EUR"))
+    }
 }
