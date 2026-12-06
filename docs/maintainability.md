@@ -26,7 +26,7 @@ The application adds no HTTP library, dependency-injection framework, database o
 ## 2. Toolchain and first-party libraries
 
 `gradle/libs.versions.toml` pins every direct dependency. The wrapper pins its distribution URL and
-SHA-256. No dynamic versions, ranges or snapshots are permitted. Gradle 9.9.3 and AGP 9.5.1 meet
+SHA-256. No dynamic versions, ranges or snapshots are permitted. Gradle 9.9.3 and AGP 9.5.3 meet
 AGP's Gradle 9.6 minimum and API 37 support. JDK 21 is the compilation/test toolchain; bytecode stays
 Java 17 for D8. A language-version pin does not pin the JDK vendor/patch or independently select
 the Gradle daemon runtime. Make, setup and doctor share host JDK/SDK discovery.

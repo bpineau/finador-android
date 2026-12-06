@@ -54,7 +54,7 @@ setup` prints those two steps for you if you run it on Linux with nothing instal
 | the Java **toolchain** in `app/build.gradle.kts` | pins compilation and tests to JDK 21; shared discovery selects the Gradle daemon JDK. Vendor and patch releases remain package-manager choices. |
 
 What the app is built with, all pinned: **JDK 21**, Gradle **9.9.3**, Android Gradle Plugin
-**9.5.1**, Kotlin **2.4.21**, Compose BOM **2026.09.00**, `compileSdk`/`targetSdk` **37**,
+**9.5.3**, Kotlin **2.4.21**, Compose BOM **2026.09.00**, `compileSdk`/`targetSdk` **37**,
 `minSdk` **26**.
 
 ---
