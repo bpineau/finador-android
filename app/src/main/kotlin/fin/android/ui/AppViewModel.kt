@@ -102,6 +102,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         _onboardError.value = e.message ?: e.javaClass.simpleName
     }
 
+    /** Syncs the ledger and refreshes quotes as one coordinated pass; surfaces one outcome message. */
+    fun refreshAll() {
+        viewModelScope.launch { notify(repo.refreshAll()) }
+    }
+
     /** Refreshes the quotes; a warning the pass raised (a restated history) reaches the snackbar. */
     fun refreshQuotes() {
         viewModelScope.launch { notify(repo.refreshQuotes().firstOrNull()) }
@@ -189,7 +194,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     /** Persists the display currency and refreshes quotes (so its FX series is fetched). */
     fun setDisplayCurrency(code: String) {
-        viewModelScope.launch { repo.setDisplayCurrency(code) }
+        viewModelScope.launch { notify(repo.setDisplayCurrency(code).firstOrNull()) }
     }
 
     /**
@@ -197,7 +202,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
      * are observed right away.
      */
     fun setExtendedHours(on: Boolean) {
-        viewModelScope.launch { repo.setExtendedHours(on) }
+        viewModelScope.launch { notify(repo.setExtendedHours(on).firstOrNull()) }
     }
 
     /** The persisted extended-hours opt-in (default off), for the Settings switch. */

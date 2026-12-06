@@ -235,7 +235,7 @@ replaced with Max. Both charts share `ui/AssetCharts.kt`'s Canvas, with no chart
 **Data flow.** `MainActivity` -> `AppRoot` renders `AppViewModel.state: StateFlow<AppState>`
 (Loading / Onboarding / Locked / Ready). `AppRepository` is the only mutator: it opens the ledger via
 `Sync` (working copy in `filesDir/checkout`), values it (`Valuator` / `Gains` / `Perf`) and emits
-`AppState.Ready(valuation, perf, gains, book, sync, message, refreshing, assetDetails)`. Per-asset
+`AppState.Ready(valuation, perf, gains, book, sync, refreshing, assetDetails)`. Per-asset
 detail pages are precomputed into `Ready.assetDetails` so they open instantly.
 
 **Source sets.** `src/main` is the app; `src/test` the host-JVM suite; `src/probe` holds the live

@@ -48,7 +48,7 @@ private val ListPadding = androidx.compose.foundation.layout.PaddingValues(16.dp
 
 @Composable
 fun PortfolioScreen(vm: AppViewModel, ready: AppState.Ready, onAssetClick: (String) -> Unit) {
-    Scaffold(topBar = { FinTopBar("finador", ready.refreshing) { vm.syncNow(); vm.refreshQuotes() } }) { padding ->
+    Scaffold(topBar = { FinTopBar("finador", ready.refreshing) { vm.refreshAll() } }) { padding ->
         val v = ready.valuation
         LazyColumn(
             modifier = Modifier.padding(padding).fillMaxWidth(),
@@ -107,7 +107,7 @@ fun PortfolioScreen(vm: AppViewModel, ready: AppState.Ready, onAssetClick: (Stri
 
 @Composable
 fun GainsScreen(vm: AppViewModel, ready: AppState.Ready, onAssetClick: (String) -> Unit) {
-    Scaffold(topBar = { FinTopBar("Gains", ready.refreshing) { vm.syncNow(); vm.refreshQuotes() } }) { padding ->
+    Scaffold(topBar = { FinTopBar("Gains", ready.refreshing) { vm.refreshAll() } }) { padding ->
         val gains = ready.gains
         LazyColumn(
             modifier = Modifier.padding(padding).fillMaxWidth(),

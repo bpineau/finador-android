@@ -393,4 +393,91 @@ class AppRepositoryTest {
             assertTrue(repo.refreshQuotes().none { changed in it })
         } finally { server.shutdown(); dir.deleteRecursively() }
     }
+
+    @Test fun refreshAllShowsSpinnerWithoutDroppingContentAndStillQuotesWhenSyncOffline() = runBlocking {
+        val dir = Files.createTempDirectory("repository-refresh-all").toFile()
+        val server = FakeHttpServer().apply {
+            dispatcher = object : FakeHttpServer.Dispatcher {
+                override fun dispatch(request: FakeHttpServer.FakeRequest) =
+                    FakeHttpServer.FakeResponse().setResponseCode(404)
+            }
+            start()
+        }
+        try {
+            val remote = Remote(ledger().toBytes())
+            var observedDuringFetch: AppState? = null
+            var repoRef: AppRepository? = null
+            val provider = object : Provider {
+                override val name = "synthetic"
+                override fun daily(ref: Ref, from: LocalDate): DailyData {
+                    observedDuringFetch = repoRef?.state?.value
+                    return DailyData("USD", listOf(PricePoint(day, 60.0)))
+                }
+            }
+            val container = AppContainer(dir, File(dir, "cache"), InMemorySecretStore()) { _, _ -> remote }
+            val repo = AppRepository(container, clock,
+                Yahoo(server.url("/").trimEnd('/'), server.url("/cookie")), MultiSource(listOf(provider)))
+            repoRef = repo
+            assertTrue(repo.onboard("synthetic-owner", "ledger-store", "portfolio.fin", "master", "token", pass).isSuccess)
+            var quotePrice = 20.0
+            val quoteProvider = object : Provider {
+                override val name = "synthetic"
+                override fun daily(ref: Ref, from: LocalDate): DailyData {
+                    observedDuringFetch = repoRef?.state?.value
+                    return DailyData("USD", listOf(PricePoint(day, quotePrice)))
+                }
+            }
+            val repo2 = AppRepository(container, clock,
+                Yahoo(server.url("/").trimEnd('/'), server.url("/cookie")), MultiSource(listOf(quoteProvider)))
+            repoRef = repo2
+            container.saveConfig(container.loadConfig().copy(displayCurrency = "USD"))
+            assertTrue(repo2.unlock().isSuccess)
+            // First emit after unlock has refreshing = true; syncNow clears it to false.
+            assertTrue(repo2.syncNow().isSuccess)
+            val before = repo2.state.value as AppState.Ready
+            assertFalse(before.refreshing)
+            assertEquals(100.0, before.valuation.gross, 0.0)
+
+            // Sync offline: quotes must still run, spinner transitions false -> true -> false over
+            // the existing Ready content, and the offline sync message is returned at the end.
+            remote.offline = true
+            quotePrice = 60.0
+            val msg = repo2.refreshAll()
+            val during = observedDuringFetch as? AppState.Ready
+            assertNotNull("Ready content must stay visible while refreshing", during)
+            assertTrue("refreshing spinner must be active during network I/O", during!!.refreshing)
+            assertEquals(before.valuation, during.valuation)
+            val after = repo2.state.value as AppState.Ready
+            assertFalse("refreshing spinner must clear once done", after.refreshing)
+            assertEquals(600.0, after.valuation.gross, 0.0)
+            assertEquals("offline", msg)
+        } finally { server.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun settingsChangesSurfaceQuoteWarnings() = runBlocking {
+        val dir = Files.createTempDirectory("repository-settings-warnings").toFile()
+        val server = FakeHttpServer().apply {
+            dispatcher = object : FakeHttpServer.Dispatcher {
+                override fun dispatch(request: FakeHttpServer.FakeRequest) =
+                    FakeHttpServer.FakeResponse().setResponseCode(404)
+            }
+            start()
+        }
+        try {
+            val provider = object : Provider {
+                override val name = "synthetic"
+                override fun daily(ref: Ref, from: LocalDate): DailyData = DailyData("USD", listOf(PricePoint(day, 50.0)))
+            }
+            val container = AppContainer(dir, File(dir, "cache"), InMemorySecretStore()) { _, _ -> Remote(ledger().toBytes()) }
+            val repo = AppRepository(container, clock,
+                Yahoo(server.url("/").trimEnd('/'), server.url("/cookie")), MultiSource(listOf(provider)))
+            assertTrue(repo.onboard("synthetic-owner", "ledger-store", "portfolio.fin", "master", "token", pass).isSuccess)
+            repo.refreshQuotes()
+            assertTrue(repo.editAsset("asset", AssetKind.SECURITY, "Synthetic Fund", "OTHER", null,
+                emptyList(), "USD", null, null).isSuccess)
+            val warnings = repo.setDisplayCurrency("USD")
+            assertTrue(warnings.toString(), warnings.first().startsWith("OTHER: ticker, ISIN or currency changed"))
+            assertFalse((repo.state.value as AppState.Ready).refreshing)
+        } finally { server.shutdown(); dir.deleteRecursively() }
+    }
 }

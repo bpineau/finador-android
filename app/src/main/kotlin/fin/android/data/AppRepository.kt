@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -143,36 +144,86 @@ class AppRepository(
     /** Refreshes the quotes; returns what the pass wants the holder told (see [Quotes.Refresh]). */
     suspend fun refreshQuotes(): List<String> = exclusive { refreshQuotesLocked() }
 
-    /** Quote refresh without taking the lock - call only from an already-locked method. */
-    private suspend fun refreshQuotesLocked(): List<String> {
-        val l = ledger ?: return emptyList()
-        reconcileMarket(l.book)
-        val warnings = runCatching {
+    /**
+     * Syncs the ledger and refreshes quotes under one lock, keeping the existing Ready content on
+     * screen while the top-bar icon spins. Quotes still run when GitHub sync fails (offline/auth),
+     * since they talk to other hosts. Returns a single user-facing message once everything finishes
+     * (sync error first, else first quote warning, else the sync outcome).
+     */
+    suspend fun refreshAll(): String? = exclusive { refreshAllLocked() }
+
+    private fun setRefreshing(on: Boolean) {
+        _state.update { (it as? AppState.Ready)?.copy(refreshing = on) ?: it }
+    }
+
+    private suspend fun refreshAllLocked(): String? {
+        if (ledger == null) return null
+        setRefreshing(true)
+        try {
+            var syncError: String? = null
+            var syncNote: String? = null
             val cfg = container.loadConfig()
-            val from = LocalDate.now(clock).minusYears(Quotes.PRICE_HISTORY_YEARS)
-            // The two modes differ in what they REPORT, never in what they store: the extended pass
-            // returns the very same market data, plus the off-hours prints to show.
-            val refreshed = Quotes.refreshDetailed(
-                l.book, market, from = from, now = LocalDate.now(clock),
-                referenceCcy = cfg.displayCurrency, multi = sources, yahoo = yahoo,
-                extendedHours = cfg.extendedHours,
-            )
-            market = refreshed.market
-            offHours = refreshed.offHours
-            CacheSidecar.write(container.marketCacheFile(l.fileId), l.cacheKey, refreshed.market)
-            val changed = requoted.mapNotNull { l.book.assets[it] }.map(Quotes::instrumentChangedWarning)
-            requoted = emptySet()
-            changed + refreshed.warnings
-        }.getOrDefault(emptyList())
-        emitReady(currentSyncState(), message = warnings.firstOrNull(), refreshing = false)
-        return warnings
+            val token = container.secretStore.getPat()
+            val pass = passphrase
+            if (token != null && pass != null) {
+                runCatching {
+                    val sync = container.buildSync(cfg, token)
+                    val outcome = sync.sync(pass)
+                    val opened = Ledger.open(container.workingCopy(cfg).readBytes(), pass)
+                    reconcileMarket(opened.book, ledger?.book)
+                    ledger = opened
+                    val st = sync.state()
+                    if (st.authError != null || outcome.message == "offline" || (!outcome.pushed && outcome.dirty)) {
+                        syncError = outcome.message
+                    } else {
+                        syncNote = outcome.message
+                    }
+                }.onFailure { e ->
+                    syncError = e.message ?: e.javaClass.simpleName
+                }
+            }
+            val warnings = refreshQuotesLocked(markRefreshing = false)
+            return syncError ?: warnings.firstOrNull() ?: syncNote
+        } finally {
+            setRefreshing(false)
+        }
+    }
+
+    /** Quote refresh without taking the lock - call only from an already-locked method. */
+    private suspend fun refreshQuotesLocked(markRefreshing: Boolean = true): List<String> {
+        val l = ledger ?: return emptyList()
+        if (markRefreshing) setRefreshing(true)
+        try {
+            reconcileMarket(l.book)
+            val warnings = runCatching {
+                val cfg = container.loadConfig()
+                val from = LocalDate.now(clock).minusYears(Quotes.PRICE_HISTORY_YEARS)
+                // The two modes differ in what they REPORT, never in what they store: the extended pass
+                // returns the very same market data, plus the off-hours prints to show.
+                val refreshed = Quotes.refreshDetailed(
+                    l.book, market, from = from, now = LocalDate.now(clock),
+                    referenceCcy = cfg.displayCurrency, multi = sources, yahoo = yahoo,
+                    extendedHours = cfg.extendedHours,
+                )
+                market = refreshed.market
+                offHours = refreshed.offHours
+                CacheSidecar.write(container.marketCacheFile(l.fileId), l.cacheKey, refreshed.market)
+                val changed = requoted.mapNotNull { l.book.assets[it] }.map(Quotes::instrumentChangedWarning)
+                requoted = emptySet()
+                changed + refreshed.warnings
+            }.getOrDefault(emptyList())
+            emitReady(currentSyncState(), refreshing = false)
+            return warnings
+        } finally {
+            setRefreshing(false)
+        }
     }
 
     /**
      * Persists [ccy] as the display currency every value/gain is shown in, then refreshes quotes so
      * the new currency's FX series is fetched, and re-emits. A blank value clears the override.
      */
-    suspend fun setDisplayCurrency(ccy: String) = exclusive {
+    suspend fun setDisplayCurrency(ccy: String): List<String> = exclusive {
         val cfg = container.loadConfig()
         container.saveConfig(cfg.copy(displayCurrency = ccy.trim().uppercase().ifBlank { null }))
         refreshQuotesLocked() // already holding the lock
@@ -182,7 +233,7 @@ class AppRepository(
      * Persists the extended-hours opt-in, then refreshes quotes (the prints are observed by a pass,
      * never replayed from a cache) and re-emits.
      */
-    suspend fun setExtendedHours(on: Boolean) = exclusive {
+    suspend fun setExtendedHours(on: Boolean): List<String> = exclusive {
         val cfg = container.loadConfig()
         container.saveConfig(cfg.copy(extendedHours = on))
         refreshQuotesLocked() // already holding the lock
@@ -283,7 +334,7 @@ class AppRepository(
                 // invite retrying the same transaction. Discard old instrument data best-effort.
                 cache.delete()
             }
-            emitReady(sync.state(), outcome.message, refreshing = false)
+            emitReady(sync.state(), refreshing = false)
             outcome
         }
     }
@@ -319,7 +370,7 @@ class AppRepository(
         offHours = emptyMap()
         requoted = emptySet()
         reconcileMarket(opened.book)
-        emitReady(syncState, message = null, refreshing = true) // quotes refreshed asynchronously next
+        emitReady(syncState, refreshing = true) // quotes refreshed asynchronously next
     }
 
     /** Invalidate before any valuation, even when fetching the replacement instrument fails. */
@@ -342,7 +393,7 @@ class AppRepository(
         return container.buildSync(cfg, token).state()
     }
 
-    private fun emitReady(syncState: SyncState, message: String?, refreshing: Boolean) {
+    private fun emitReady(syncState: SyncState, refreshing: Boolean) {
         val l = ledger ?: return
         val today = LocalDate.now(clock)
         val ref = container.loadConfig().displayCurrency // null → engine falls back to book/EUR
@@ -381,7 +432,7 @@ class AppRepository(
             today,
         )
         _state.value = AppState.Ready(
-            valuation, perf, gains, l.book, syncState, message, refreshing, assetDetails, fxRates,
+            valuation, perf, gains, l.book, syncState, refreshing, assetDetails, fxRates,
             prints,
         )
     }

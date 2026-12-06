@@ -27,7 +27,6 @@ sealed interface AppState {
         val gains: GainsReport?,
         val book: Book,
         val sync: SyncState,
-        val message: String?,
         val refreshing: Boolean,
         /** Per-asset detail pages, precomputed so opening one is instant. Keyed by asset id. */
         val assetDetails: Map<String, AssetDetail> = emptyMap(),
