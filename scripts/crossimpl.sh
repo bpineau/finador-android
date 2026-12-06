@@ -3,12 +3,12 @@
 # CLI, and a Go-written .fin opens in the Android reader. Requires a built `finador` binary.
 set -euo pipefail
 
-export JAVA_HOME="${JAVA_HOME:-/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home}"
-export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
-
 # Default to this script's repo and a sibling `finador` checkout; override via env if elsewhere.
 AROOT="${AROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 FROOT="${FROOT:-$(cd "$AROOT/.." && pwd)/finador}"
+
+export JAVA_HOME="${JAVA_HOME:-$("$AROOT/scripts/environment.sh" java)}"
+export ANDROID_HOME="${ANDROID_HOME:-$("$AROOT/scripts/environment.sh" sdk)}"
 FIN="${FIN:-/tmp/finador}"
 OUT="$AROOT/build/crossimpl"
 SAMPLE="$FROOT/docs/format-testdata/sample.ledger"
