@@ -107,6 +107,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { notify(repo.refreshAll()) }
     }
 
+    /** Refreshes on foreground resume if stale (or clears expired off-hours / rolled-over dates). */
+    fun onForeground() {
+        viewModelScope.launch { notify(repo.refreshOnForeground()) }
+    }
+
     /** Refreshes the quotes; a warning the pass raised (a restated history) reaches the snackbar. */
     fun refreshQuotes() {
         viewModelScope.launch { notify(repo.refreshQuotes().firstOrNull()) }
@@ -150,7 +155,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         } else {
             repo.editAccount(id, name, ccy, tax, aliases)
         }
-        result.onSuccess { onSaved(it.message) }.onFailure { fail(it) }
+        result.onSuccess {
+            onSaved(it.message)
+            refreshQuotes()
+        }.onFailure { fail(it) }
     }
 
     /** Deletes an account; refused with a snackbar message if a transaction still references it. */
@@ -178,7 +186,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         } else {
             repo.editAsset(id, kind, name, ticker, isin, aliases, ccy, group, withholding)
         }
-        result.onSuccess { onSaved(it.message) }.onFailure { fail(it) }
+        result.onSuccess {
+            onSaved(it.message)
+            refreshQuotes()
+        }.onFailure { fail(it) }
     }
 
     /** Deletes an asset; refused with a snackbar message if a transaction still references it. */

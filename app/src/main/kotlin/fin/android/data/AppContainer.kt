@@ -9,6 +9,7 @@ import fin.android.remote.RemoteConfig
 import fin.android.remote.Sync
 import fin.android.storage.AtomicFile
 import java.io.File
+import java.time.Instant
 
 /**
  * Manual dependency container (no Hilt). Owns the app's file locations, the Keystore-backed secret
@@ -62,12 +63,12 @@ class AppContainer internal constructor(
         }
     }
 
-    fun buildSync(cfg: RemoteConfig, token: String): Sync {
+    fun buildSync(cfg: RemoteConfig, token: String, now: () -> Instant = { Instant.now() }): Sync {
         loadConfig() // migrate only the saved configuration, never the newly entered branch
         val gh = requireNotNull(cfg.github) { "github config required" }
         val remote = backend(gh, token)
         checkoutDir.mkdirs()
-        return Sync(remote, workingCopy(cfg), checkouts.state(gh), cfg.readPullAfterDuration())
+        return Sync(remote, workingCopy(cfg), checkouts.state(gh), cfg.readPullAfterDuration(), now = now)
     }
 
     fun workingCopy(cfg: RemoteConfig): File = checkouts.workingCopy(requireNotNull(cfg.github))

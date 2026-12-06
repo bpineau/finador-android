@@ -41,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
@@ -126,6 +128,9 @@ fun AppRoot(vm: AppViewModel, activity: FragmentActivity) {
 
 @Composable
 private fun ReadyNav(vm: AppViewModel, ready: AppState.Ready, snackbar: SnackbarHostState) {
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        vm.onForeground()
+    }
     var nav by rememberSaveable(stateSaver = navigationSaver) { mutableStateOf(NavigationState()) }
     val navigate: (Route) -> Unit = { nav = nav.navigate(it) }
     val back = { nav = nav.back() }

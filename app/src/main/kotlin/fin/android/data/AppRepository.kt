@@ -40,6 +40,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 
 /**
@@ -72,6 +74,10 @@ class AppRepository(
     // before valuing, so [Quotes] never sees them; the next successful refresh says so instead.
     private var requoted: Set<String> = emptySet()
 
+    // In-memory timestamp of the last refresh (or unlock); never persisted. Gates foreground
+    // refreshes so a screen rotation or quick app switch triggers no network work.
+    private var lastRefreshedAt: Instant? = null
+
     // Serializes every mutation of the shared ledger/market/config (the UI can launch e.g. sync and
     // a quote refresh concurrently). Not reentrant - a locked method must call the *Locked helpers,
     // never another public (locked) method.
@@ -96,7 +102,7 @@ class AppRepository(
         )
         var created = false
         runCatching {
-            val sync = container.buildSync(cfg, token.trim())
+            val sync = container.buildSync(cfg, token.trim(), clock::instant)
             val wc = container.workingCopy(cfg)
             // A repository the token cannot see answers 404 to the file fetch as well, which would
             // read as "no ledger yet" and start an empty one beside the real one (Go `remote login`).
@@ -128,6 +134,7 @@ class AppRepository(
             market = MarketData()
             offHours = emptyMap()
             requoted = emptySet()
+            lastRefreshedAt = null
             _state.value = AppState.Onboarding
         }
     }
@@ -150,13 +157,39 @@ class AppRepository(
      * since they talk to other hosts. Returns a single user-facing message once everything finishes
      * (sync error first, else first quote warning, else the sync outcome).
      */
-    suspend fun refreshAll(): String? = exclusive { refreshAllLocked() }
+    suspend fun refreshAll(): String? = exclusive { refreshAllLocked(forceSync = true, silentSuccess = false) }
+
+    /**
+     * Called when the app returns to the foreground (ON_START) while already unlocked:
+     * - If the calendar day rolled over or an off-hours print expired, re-emits immediately so stale
+     *   prints or dates disappear without waiting for the network.
+     * - If more than [FOREGROUND_REFRESH_AFTER] elapsed since the last refresh (or the day rolled
+     *   over), runs the same refresh pipeline as [refreshAll], pulling from GitHub only when
+     *   `readPullAfter` has elapsed, and stays silent unless an error or warning occurred.
+     * A screen rotation (< 5 min) performs zero network work.
+     */
+    suspend fun refreshOnForeground(): String? = exclusive {
+        val ready = _state.value as? AppState.Ready ?: return@exclusive null
+        if (ledger == null) return@exclusive null
+        val nowInstant = clock.instant()
+        val today = LocalDate.now(clock)
+        val dayChanged = ready.valuation.asOf != today
+        val offHoursExpired = ready.offHours != Quotes.current(offHours, nowInstant)
+        val elapsed = lastRefreshedAt?.let { Duration.between(it, nowInstant) }
+        val stale = elapsed == null || elapsed.isNegative || elapsed >= FOREGROUND_REFRESH_AFTER
+        val needsRefresh = stale || dayChanged
+        if (dayChanged || offHoursExpired) {
+            emitReady(currentSyncState(), refreshing = needsRefresh)
+        }
+        if (!needsRefresh) return@exclusive null
+        refreshAllLocked(forceSync = false, silentSuccess = true)
+    }
 
     private fun setRefreshing(on: Boolean) {
         _state.update { (it as? AppState.Ready)?.copy(refreshing = on) ?: it }
     }
 
-    private suspend fun refreshAllLocked(): String? {
+    private suspend fun refreshAllLocked(forceSync: Boolean, silentSuccess: Boolean): String? {
         if (ledger == null) return null
         setRefreshing(true)
         try {
@@ -167,23 +200,30 @@ class AppRepository(
             val pass = passphrase
             if (token != null && pass != null) {
                 runCatching {
-                    val sync = container.buildSync(cfg, token)
-                    val outcome = sync.sync(pass)
-                    val opened = Ledger.open(container.workingCopy(cfg).readBytes(), pass)
-                    reconcileMarket(opened.book, ledger?.book)
-                    ledger = opened
-                    val st = sync.state()
-                    if (st.authError != null || outcome.message == "offline" || (!outcome.pushed && outcome.dirty)) {
-                        syncError = outcome.message
-                    } else {
-                        syncNote = outcome.message
+                    val sync = container.buildSync(cfg, token, clock::instant)
+                    if (forceSync) {
+                        val outcome = sync.sync(pass)
+                        val opened = Ledger.open(container.workingCopy(cfg).readBytes(), pass)
+                        reconcileMarket(opened.book, ledger?.book)
+                        ledger = opened
+                        val st = sync.state()
+                        if (st.authError != null || outcome.message == "offline" || (!outcome.pushed && outcome.dirty)) {
+                            syncError = outcome.message
+                        } else {
+                            syncNote = outcome.message
+                        }
+                    } else if (sync.isPullDue(clock.instant())) {
+                        val opened = sync.openForRead(pass)
+                        reconcileMarket(opened.book, ledger?.book)
+                        ledger = opened
+                        sync.state().authError?.let { syncError = it }
                     }
                 }.onFailure { e ->
                     syncError = e.message ?: e.javaClass.simpleName
                 }
             }
             val warnings = refreshQuotesLocked(markRefreshing = false)
-            return syncError ?: warnings.firstOrNull() ?: syncNote
+            return syncError ?: warnings.firstOrNull() ?: if (silentSuccess) null else syncNote
         } finally {
             setRefreshing(false)
         }
@@ -212,6 +252,7 @@ class AppRepository(
                 requoted = emptySet()
                 changed + refreshed.warnings
             }.getOrDefault(emptyList())
+            lastRefreshedAt = clock.instant()
             emitReady(currentSyncState(), refreshing = false)
             return warnings
         } finally {
@@ -323,7 +364,7 @@ class AppRepository(
         val token = container.secretStore.getPat() ?: return Result.failure(IllegalStateException("no token"))
         val pass = passphrase ?: return Result.failure(IllegalStateException("locked"))
         return runCatching {
-            val sync = container.buildSync(cfg, token)
+            val sync = container.buildSync(cfg, token, clock::instant)
             val outcome = op(sync, pass)
             val opened = Ledger.open(container.workingCopy(cfg).readBytes(), pass)
             reconcileMarket(opened.book, ledger?.book)
@@ -351,6 +392,7 @@ class AppRepository(
         market = MarketData()
         offHours = emptyMap()
         requoted = emptySet()
+        lastRefreshedAt = null
         _state.value = AppState.Onboarding
     }
 
@@ -358,7 +400,7 @@ class AppRepository(
 
     private fun unlockInternal(cfg: RemoteConfig, pass: String) {
         val token = container.secretStore.getPat() ?: error("no token")
-        val sync = container.buildSync(cfg, token)
+        val sync = container.buildSync(cfg, token, clock::instant)
         val opened = sync.openForRead(pass)
         installOpened(opened, pass, sync.state())
     }
@@ -369,6 +411,7 @@ class AppRepository(
         market = CacheSidecar.read(container.marketCacheFile(opened.fileId), opened.cacheKey) ?: MarketData()
         offHours = emptyMap()
         requoted = emptySet()
+        lastRefreshedAt = clock.instant()
         reconcileMarket(opened.book)
         emitReady(syncState, refreshing = true) // quotes refreshed asynchronously next
     }
@@ -390,7 +433,7 @@ class AppRepository(
     private fun currentSyncState(): SyncState {
         val cfg = container.loadConfig()
         val token = container.secretStore.getPat() ?: return SyncState()
-        return container.buildSync(cfg, token).state()
+        return container.buildSync(cfg, token, clock::instant).state()
     }
 
     private fun emitReady(syncState: SyncState, refreshing: Boolean) {
@@ -449,4 +492,8 @@ class AppRepository(
         if (!from.isBefore(today)) return@runCatching null
         Perf.metrics(book, market, referenceCcy = ref, from = from, to = today)
     }.getOrNull()
+
+    companion object {
+        internal val FOREGROUND_REFRESH_AFTER: Duration = Duration.ofMinutes(5)
+    }
 }

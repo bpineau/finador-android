@@ -209,7 +209,7 @@ class AppRepositoryTest {
         val dir = Files.createTempDirectory("repository-off-hours").toFile()
         val server = FakeHttpServer()
         try {
-            val regular = Instant.parse("2026-05-29T20:00:00Z").epochSecond
+            var regular = Instant.parse("2026-05-29T20:00:00Z").epochSecond
             val pre = Instant.parse("2026-06-01T11:14:00Z").epochSecond
             server.dispatcher = object : FakeHttpServer.Dispatcher {
                 override fun dispatch(request: FakeHttpServer.FakeRequest): FakeHttpServer.FakeResponse = when {
@@ -478,6 +478,115 @@ class AppRepositoryTest {
             val warnings = repo.setDisplayCurrency("USD")
             assertTrue(warnings.toString(), warnings.first().startsWith("OTHER: ticker, ISIN or currency changed"))
             assertFalse((repo.state.value as AppState.Ready).refreshing)
+        } finally { server.shutdown(); dir.deleteRecursively() }
+    }
+
+    private class MutableClock(var current: Instant) : Clock() {
+        override fun getZone() = ZoneOffset.UTC
+        override fun withZone(zone: java.time.ZoneId?) = this
+        override fun instant() = current
+    }
+
+    @Test fun foregroundResumeRespectsFiveMinuteThresholdAndExpiresOffHoursImmediately() = runBlocking {
+        val dir = Files.createTempDirectory("repository-foreground").toFile()
+        val server = FakeHttpServer()
+        try {
+            // 2026-06-01 is Monday. NY is EDT (UTC-4). Regular open is 09:30 EDT = 13:30 UTC.
+            // Start at 13:28 UTC (09:28 EDT, pre-market active).
+            val testClock = MutableClock(Instant.parse("2026-06-01T13:28:00Z"))
+            var regular = Instant.parse("2026-05-29T20:00:00Z").epochSecond
+            val pre = Instant.parse("2026-06-01T13:14:00Z").epochSecond
+            var quoteCalls = 0
+            var spotPrice = 50.0
+            server.dispatcher = object : FakeHttpServer.Dispatcher {
+                override fun dispatch(request: FakeHttpServer.FakeRequest): FakeHttpServer.FakeResponse = when {
+                    request.path.startsWith("/cookie") -> FakeHttpServer.FakeResponse()
+                        .setResponseCode(404).addHeader("Set-Cookie", "A3=synthetic; Path=/")
+                    request.path.startsWith("/v1/test/getcrumb") -> FakeHttpServer.FakeResponse().setBody("crumb")
+                    request.path.startsWith("/v7/finance/quote") -> {
+                        quoteCalls++
+                        FakeHttpServer.FakeResponse().setBody(
+                            """{"quoteResponse":{"result":[{"symbol":"GTWR","currency":"USD",
+                            "regularMarketPrice":$spotPrice,"regularMarketTime":$regular,
+                            "preMarketPrice":60,"preMarketTime":$pre}]}}""",
+                        )
+                    }
+                    else -> FakeHttpServer.FakeResponse().setBody("""{"chart":{"result":[],"error":null}}""")
+                }
+            }
+            server.start()
+
+            var dailyCalls = 0
+            val provider = object : Provider {
+                override val name = "synthetic"
+                override fun daily(ref: Ref, from: LocalDate): DailyData {
+                    dailyCalls++
+                    return DailyData("USD", listOf(PricePoint(day, 50.0)))
+                }
+            }
+            val baseLedger = ledger()
+            var fetchCalls = 0
+            val remote = object : Backend {
+                var data = baseLedger.toBytes()
+                var version = "1"
+                override fun fetch(): Fetched { fetchCalls++; return Fetched(data, version) }
+                override fun push(data: ByteArray, base: Version?, message: String): Version {
+                    this.data = data; version = "2"; return version
+                }
+                override fun checkAccess() {}
+                override fun describe() = "synthetic"
+            }
+            val container = AppContainer(dir, File(dir, "cache"), InMemorySecretStore()) { _, _ -> remote }
+            val repo = AppRepository(
+                container, testClock,
+                Yahoo(server.url("/").trimEnd('/'), server.url("/cookie")), MultiSource(listOf(provider)),
+            )
+            assertTrue(repo.onboard("synthetic-owner", "ledger-store", "portfolio.fin", "master", "token", pass).isSuccess)
+            container.saveConfig(container.loadConfig().copy(displayCurrency = "USD"))
+            repo.setExtendedHours(true)
+            assertEquals(600.0, (repo.state.value as AppState.Ready).valuation.gross, 0.0)
+            assertTrue((repo.state.value as AppState.Ready).offHours.containsKey("asset"))
+
+            // 1. Rotation (< 5 min, 13:29 UTC): two ON_START calls -> zero network work.
+            fetchCalls = 0; dailyCalls = 0; quoteCalls = 0
+            testClock.current = Instant.parse("2026-06-01T13:29:00Z")
+            assertNull(repo.refreshOnForeground())
+            assertNull(repo.refreshOnForeground())
+            assertEquals("rotation must not hit GitHub", 0, fetchCalls)
+            assertEquals("rotation must not hit daily providers", 0, dailyCalls)
+            assertEquals("rotation must not hit spot quotes", 0, quoteCalls)
+
+            // 2. Pre-market print expires at 13:30 UTC (still < 5 min since 13:28): immediate re-emit
+            // clears offHours without making any network call.
+            testClock.current = Instant.parse("2026-06-01T13:31:00Z")
+            assertNull(repo.refreshOnForeground())
+            assertEquals(0, fetchCalls)
+            assertEquals(0, quoteCalls)
+            assertTrue("expired off-hours print must clear immediately", (repo.state.value as AppState.Ready).offHours.isEmpty())
+            assertEquals(500.0, (repo.state.value as AppState.Ready).valuation.gross, 0.0)
+
+            // 3. Resume after 6 min (13:34 UTC, < 1h readPullAfter): runs spot pass only, 0 GitHub fetch, silent.
+            spotPrice = 55.0
+            regular = Instant.parse("2026-06-01T13:33:00Z").epochSecond
+            testClock.current = Instant.parse("2026-06-01T13:34:00Z")
+            assertNull("foreground refresh stays silent on success", repo.refreshOnForeground())
+            assertEquals("pull not due yet (< 1h)", 0, fetchCalls)
+            assertEquals("same-day daily skipped", 0, dailyCalls)
+            assertEquals("batched spot pass runs", 1, quoteCalls)
+            assertEquals(550.0, (repo.state.value as AppState.Ready).valuation.gross, 0.0)
+
+            // 4. Resume after > 1h (14:40 UTC): GitHub pull IS due, picks up remote deposit + refreshes spot, silent.
+            remote.data = baseLedger
+                .addTransaction(day, "account", null, TxKind.deposit, BigDecimal.ZERO, Money(BigDecimal("100"), "USD"))
+                .toBytes()
+            remote.version = "2"
+            fetchCalls = 0; quoteCalls = 0
+            testClock.current = Instant.parse("2026-06-01T14:40:00Z")
+            assertNull(repo.refreshOnForeground())
+            assertEquals("pull due after readPullAfter", 1, fetchCalls)
+            assertEquals(1, quoteCalls)
+            assertEquals(2, repo.currentBook()!!.txs.size)
+            assertEquals(650.0, (repo.state.value as AppState.Ready).valuation.gross, 0.0)
         } finally { server.shutdown(); dir.deleteRecursively() }
     }
 }

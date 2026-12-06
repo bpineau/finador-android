@@ -73,6 +73,14 @@ class Sync(
 
     fun hasLocalCopy(): Boolean = workingCopy.exists() || AtomicFile.backupOf(workingCopy).exists()
 
+    /** True when the working copy is clean and older than [readPullAfter] at [at]. */
+    fun isPullDue(at: Instant = now()): Boolean {
+        val st = state()
+        if (st.dirty) return false
+        val age = st.lastPull?.let { runCatching { Duration.between(Instant.parse(it), at) }.getOrNull() }
+        return age == null || age.isNegative || age >= readPullAfter
+    }
+
     /** Null only when GitHub confirmed the file is missing and there is no local ledger. */
     fun openIfPresent(passphrase: String): Ledger? {
         recoverLoneBackup(passphrase)?.let { return it }
