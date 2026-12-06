@@ -4,9 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -120,6 +126,36 @@ class HttpTest {
         } finally {
             serverSocket.close()
             worker.join(2_000)
+        }
+    }
+
+    @Test fun retriesConnectTimeoutOnceForGetAndPut() {
+        for (method in listOf("GET", "PUT")) {
+            val attempts = AtomicInteger(0)
+            val body = if (method == "PUT") """{"content":"synthetic"}""" else null
+            val resp = Http.send(
+                "http://127.0.0.1/connect-timeout",
+                method = method,
+                body = body,
+            ) { url ->
+                val tryNo = attempts.incrementAndGet()
+                object : HttpURLConnection(URI(url).toURL()) {
+                    override fun connect() {
+                        // Intentionally omit "connect" from the message to prove retry does not depend on text.
+                        if (tryNo == 1) throw SocketTimeoutException("timed out")
+                    }
+                    override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+                    override fun getResponseCode(): Int = 200
+                    override fun getInputStream(): InputStream =
+                        ByteArrayInputStream("ok-$method".toByteArray(StandardCharsets.UTF_8))
+                    override fun getHeaderFields(): MutableMap<String, MutableList<String>> = mutableMapOf()
+                    override fun disconnect() {}
+                    override fun usingProxy(): Boolean = false
+                }
+            }
+            assertEquals(method, 200, resp.code)
+            assertEquals(method, "ok-$method", resp.body)
+            assertEquals("$method connect timeout must retry once", 2, attempts.get())
         }
     }
 }

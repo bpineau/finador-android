@@ -141,15 +141,19 @@ internal object Http {
         body: String? = null,
         connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
         readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+        open: (String) -> HttpURLConnection = ::defaultOpen,
     ): Response {
         var last = Response(0, "")
         repeat(ATTEMPTS) { attempt ->
-            val result = attempt(url, method, headers, body, connectTimeoutMs, readTimeoutMs)
+            val result = attempt(url, method, headers, body, connectTimeoutMs, readTimeoutMs, open)
             last = result.response
             if (!result.retriable || attempt == ATTEMPTS - 1) return last
         }
         return last
     }
+
+    private fun defaultOpen(url: String): HttpURLConnection =
+        URI(url).toURL().openConnection() as HttpURLConnection
 
     private data class Attempt(val response: Response, val retriable: Boolean)
 
@@ -165,11 +169,12 @@ internal object Http {
         body: String?,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
+        open: (String) -> HttpURLConnection,
     ): Attempt {
         var conn: HttpURLConnection? = null
         var connected = false
         return try {
-            conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+            conn = open(url).apply {
                 // Offer a handshake today's anti-bot edges recognise; see net/Tls.kt for the
                 // measurement that made this necessary. A no-op on Android.
                 if (this is HttpsURLConnection) sslSocketFactory = Tls.socketFactory
@@ -184,13 +189,12 @@ internal object Http {
                     doOutput = true
                 }
             }
+            // Connect explicitly before writing any body or reading the response so a connect
+            // timeout stays distinct from a write/read timeout once the socket is established.
+            conn.connect()
+            connected = true
             if (body != null) {
                 conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
-            } else {
-                // Connect explicitly before reading the response so a connect timeout stays
-                // distinct from a read timeout once the socket is established.
-                conn.connect()
-                connected = true
             }
             // Reading the status is what actually performs the exchange.
             val code = conn.responseCode
@@ -202,14 +206,9 @@ internal object Http {
             val response = Response(code, text, conn.headerFields.filterKeys { it != null }.mapKeys { it.key!! })
             Attempt(response, retriable = code == 429 || code >= 500)
         } catch (e: SocketTimeoutException) {
-            // Once connected, a timeout means the request was already sent and the server is slow:
-            // do not retry. For requests with a body, only retry an explicit connect timeout.
-            val isConnectTimeout = if (body == null) {
-                !connected
-            } else {
-                e.message?.contains("connect", ignoreCase = true) == true
-            }
-            Attempt(Response(0, "", failure = e), retriable = isConnectTimeout)
+            // Once connected, a timeout means the request is in flight and the server is slow:
+            // do not retry. Before connect() completes, nothing was sent so keep retrying.
+            Attempt(Response(0, "", failure = e), retriable = !connected)
         } catch (e: IOException) {
             Attempt(Response(0, "", failure = e), retriable = true)
         } finally {

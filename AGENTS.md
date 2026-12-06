@@ -203,7 +203,7 @@ makes them testable on the host JVM in a second.
 | `market/` | Yahoo, Ft, Morningstar, Airfund, Nowcast, Session, Units, VenueDay, MultiSource, Converter, FxRates, CacheSidecar, Quotes, Source | fetch quotes (JSON everywhere), FX via USD, FINCACHE3 cache. See the sub-table below | yes |
 | `valuation/` | Valuator, Perf, Gains | gross/tax/net, TWR/XIRR, period and per-asset gains, asset detail | yes |
 | `storage/` | AtomicFile | the one way a file is replaced: tmp + fsync + rename (+ `.bak`) | yes |
-| `net/` | Http, Tls (+ `FakeHttpServer` in tests) | the whole HTTP stack: `url`/`escape`, `send` (headers, JSON body, timeouts, ONE retry on 429/5xx/no answer), `Response`. Platform `HttpURLConnection` only; `Tls` narrows the offered cipher suites so a provider's anti-bot edge does not read the handshake as a robot's | yes |
+| `net/` | Http, Tls (+ `FakeHttpServer` in tests) | the whole HTTP stack: `url`/`escape`, `send` (headers, JSON body, timeouts, ONE retry on 429/5xx/connection failure, never after a read timeout), `Response`. Platform `HttpURLConnection` only; `Tls` narrows the offered cipher suites so a provider's anti-bot edge does not read the handshake as a robot's | yes |
 | `remote/` | Backend, GitHubBackend, RemoteConfig, Sync | GitHub Contents API, pull/mutate/push, conflict -> merge, offline-dirty | Android-light |
 | `data/` | AppContainer, AppRepository, AppState, SecretStore | manual DI, the single facade, Keystore-encrypted secrets | Android |
 | `ui/` | AppRoot, AppViewModel, *Screen, Theme, Format, FinIcons | Compose screens, MVVM, theme, inlined icons | Android |
