@@ -21,3 +21,4 @@ local.properties
 
 # cross-impl scratch artifacts
 build/crossimpl/
+scratch/collab/
