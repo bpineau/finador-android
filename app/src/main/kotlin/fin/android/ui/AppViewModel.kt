@@ -117,14 +117,6 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { notify(repo.refreshQuotes().firstOrNull()) }
     }
 
-    fun syncNow() {
-        viewModelScope.launch {
-            repo.syncNow()
-                .onSuccess { notify(it.message) }
-                .onFailure { fail(it) }
-        }
-    }
-
     fun addTransaction(
         date: LocalDate,
         accountId: String,
