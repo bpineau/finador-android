@@ -437,9 +437,10 @@ Each of these cost real debugging once. Symptom, cause, what to do.
 - **Dependency verification** (`gradle/verification-metadata.xml`) is deliberately NOT adopted;
   the reasoning, with the measured size of the file it would add, is `docs/maintainability.md` §13.
   What IS pinned: the Gradle distribution's SHA-256 and every dependency version exactly.
-- **Stable `androidx.biometric` stays** for authentication down to minSdk 26. Current Core makes
-  its old fingerprint helper a no-op, so API 26/27 use the system credential fallback. Revisit
-  Biometric 1.4 when stable; do not add a beta or raise minSdk just to remove FragmentActivity
+- **Stable `androidx.biometric` 1.4.0 stays** for authentication down to minSdk 26, carrying its own
+  compatibility implementation without relying on Core's no-op fingerprint helper. The app keeps the
+  existing `BiometricPrompt` flow on `FragmentActivity` without adding `biometric-compose`; migrating
+  to `registerForAuthenticationResult` / `ComponentActivity` is optional and deferred
   (`docs/maintainability.md` §4). Material3 opt-ins retain documented fallbacks (§12).
 - **Navigation 3 owns rendering and predictive back.** NavigationState owns eleven typed routes
   and three tab stacks, saved through its concrete serializer. Keep inactive tab state decorators

@@ -16,7 +16,7 @@ Review upstream guidance during the yearly wave in README section 6.
 | Compose UI and Material3 | AndroidX | Screens and widgets | Keep, opt-ins in section 12 |
 | Activity, Lifecycle, Core | AndroidX | Activity, ViewModel and platform compatibility | Keep |
 | Navigation 3 runtime and UI | AndroidX | Destination state and predictive back | Keep, section 3 |
-| Biometric | AndroidX | Authentication down to minSdk 26 | Keep stable; watch 1.4, section 4 |
+| Biometric | AndroidX | Authentication down to minSdk 26 | Keep stable (1.4.0), section 4 |
 | Bouncy Castle | Legion of the Bouncy Castle | Argon2id only | Keep, section 5 |
 | JUnit 4, AndroidX test runner | JUnit, AndroidX | Host tests and device probe | Test-only, section 7 |
 
@@ -65,15 +65,12 @@ Sources: [releases](https://developer.android.com/jetpack/androidx/releases/navi
 
 ## 4. Biometrics and unlock policy
 
-Biometric 1.1.0 is the latest stable release, but development is active. The 1.4 line adds Activity
-Result/Compose APIs and ComponentActivity support. Revisit it when stable; removing FragmentActivity
-alone does not justify a beta dependency.
-
-Current Core's FingerprintManagerCompat is a no-op, and Biometric 1.1.0 still uses it. On API 26/27,
-the app falls back to the system PIN, pattern or password because it allows device credentials.
-Do not downgrade Core or import deprecated fingerprint APIs. The 1.4 line has its own compatibility
-implementation. Raising minSdk to 30 to use the platform prompt alone is a separate product decision;
-the future AndroidX API offers a path that retains older-phone support.
+Biometric 1.4.0 is the current stable release and carries its own compatibility implementation down
+to minSdk 26, removing the reliance on Core's no-op FingerprintManagerCompat on API 26/27. The app
+keeps the existing BiometricPrompt flow on FragmentActivity rather than adding a separate
+biometric-compose artifact; migrating MainActivity to ComponentActivity via
+registerForAuthenticationResult remains an optional cleanup. Raising minSdk to 30 to use the
+platform prompt alone is a separate product decision.
 
 Direct unlock requires positive evidence of an unsecured device (`isDeviceSecure` false): with no
 screen lock there is nothing to authenticate against, a prompt can only fail, and refusing would
