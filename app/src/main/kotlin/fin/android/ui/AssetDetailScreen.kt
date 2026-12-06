@@ -28,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fin.android.data.AppState
+import fin.android.market.Quotes
 import fin.android.valuation.AssetDetail
 import fin.android.valuation.AssetPeriodGain
 
@@ -42,6 +44,7 @@ import fin.android.valuation.AssetPeriodGain
 fun AssetDetailScreen(vm: AppViewModel, assetId: String, onBack: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     val detail = remember(assetId, state) { vm.assetDetail(assetId) }
+    val offHours = (state as? AppState.Ready)?.offHours?.get(assetId)
 
     Scaffold(
         topBar = {
@@ -79,7 +82,7 @@ fun AssetDetailScreen(vm: AppViewModel, assetId: String, onBack: () -> Unit) {
                 return@Column
             }
 
-            HeaderCard(detail)
+            HeaderCard(detail, offHours)
             if (detail.kind == "property") {
                 if (detail.valuations.isNotEmpty()) ValuationsCard(detail)
             } else {
@@ -102,7 +105,7 @@ internal fun DetailCard(content: @Composable androidx.compose.foundation.layout.
 }
 
 @Composable
-private fun HeaderCard(d: AssetDetail) {
+private fun HeaderCard(d: AssetDetail, offHours: Quotes.OffHoursPrint?) {
     DetailCard {
         Text(
             formatMoney(d.value, d.referenceCcy),
@@ -129,13 +132,22 @@ private fun HeaderCard(d: AssetDetail) {
                 "Market price",
                 when {
                     d.price == null -> "-"
+                    // An off-hours print overrides the regular close while in force: label it
+                    // explicitly so the detail screen matches the portfolio row.
+                    offHours != null -> "${formatAmount(d.price)} ${d.assetCcy} (${formatOffHours(offHours)})"
                     // An estimated price must never read like a quote: the fund has not published
                     // this day's NAV, the figure is its proxy's move applied to the last one.
                     d.priceEstimated -> "${formatAmount(d.price)} ${d.assetCcy} (est.)"
                     else -> "${formatAmount(d.price)} ${d.assetCcy}"
                 },
             )
-            if (d.priceEstimated) {
+            if (offHours != null) {
+                Text(
+                    "Off-hours print, not a close.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (d.priceEstimated) {
                 Text(
                     d.priceProxy?.let { "Estimated from $it since the last published NAV." }
                         ?: "Estimated since the last published NAV.",

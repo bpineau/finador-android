@@ -91,7 +91,8 @@ fun PortfolioScreen(vm: AppViewModel, ready: AppState.Ready, onAssetClick: (Stri
                 item { SectionHeader("Positions") }
                 item {
                     CardList(v.positions) { p ->
-                        PositionRow(p, v.referenceCcy, ready.offHours[p.assetId], onAssetClick)
+                        val estimated = p.assetId?.let { ready.assetDetails[it]?.priceEstimated } == true
+                        PositionRow(p, v.referenceCcy, ready.offHours[p.assetId], estimated, onAssetClick)
                     }
                 }
             }
@@ -481,13 +482,15 @@ private fun LineRow(line: ValuationLine, ccy: String) {
 
 /**
  * Native list row: name + value, a trailing chevron, whole-row ripple (when navigable). [offHours],
- * when present, is the off-hours print this line is valued at, captioned under the quantity.
+ * when present, is the off-hours print this line is valued at, captioned under the quantity;
+ * [estimated] flags a fund priced from a nowcast tail rather than a published NAV.
  */
 @Composable
 private fun PositionRow(
     p: Position,
     ccy: String,
     offHours: Quotes.OffHoursPrint?,
+    estimated: Boolean,
     onAssetClick: (String) -> Unit,
 ) {
     // Cash positions (null assetId) have no detail page and are not clickable.
@@ -513,6 +516,12 @@ private fun PositionRow(
             if (offHours != null) {
                 Text(
                     formatOffHours(offHours),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (estimated) {
+                Text(
+                    "est.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
