@@ -754,4 +754,41 @@ class AppRepositoryTest {
             assertTrue(repo.refreshQuotes().none { changed in it })
         } finally { server.shutdown(); dir.deleteRecursively() }
     }
+
+    @Test fun readyStateCarriesSettingsFieldsUpdatedOnIo() = runBlocking {
+        val dir = Files.createTempDirectory("repository-ready-settings").toFile()
+        val server = FakeHttpServer().apply {
+            dispatcher = object : FakeHttpServer.Dispatcher {
+                override fun dispatch(request: FakeHttpServer.FakeRequest) =
+                    FakeHttpServer.FakeResponse().setResponseCode(404)
+            }
+            start()
+        }
+        try {
+            val provider = object : Provider {
+                override val name = "synthetic"
+                override fun daily(ref: Ref, from: LocalDate): DailyData = DailyData("USD", listOf(PricePoint(day, 50.0)))
+            }
+            val container = AppContainer(dir, File(dir, "cache"), InMemorySecretStore()) { _, _ -> Remote(ledger().toBytes()) }
+            val repo = AppRepository(
+                container, clock,
+                Yahoo(server.url("/").trimEnd('/'), server.url("/cookie")), MultiSource(listOf(provider)),
+            )
+            assertTrue(repo.onboard("synthetic-owner", "ledger-store", "portfolio.fin", "master", "token", pass).isSuccess)
+            val initial = repo.state.value as AppState.Ready
+            assertEquals("EUR", initial.displayCurrency)
+            assertFalse(initial.extendedHours)
+            assertEquals(GithubConfig("synthetic-owner", "ledger-store", "portfolio.fin", "master"), initial.github)
+
+            repo.setDisplayCurrency("USD")
+            val afterCcy = repo.state.value as AppState.Ready
+            assertEquals("USD", afterCcy.displayCurrency)
+            assertFalse(afterCcy.extendedHours)
+
+            repo.setExtendedHours(true)
+            val afterExt = repo.state.value as AppState.Ready
+            assertEquals("USD", afterExt.displayCurrency)
+            assertTrue(afterExt.extendedHours)
+        } finally { server.shutdown(); dir.deleteRecursively() }
+    }
 }

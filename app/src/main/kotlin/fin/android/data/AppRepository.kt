@@ -26,7 +26,6 @@ import fin.android.remote.SyncOutcome
 import fin.android.remote.SyncResult
 import fin.android.remote.SyncState
 import fin.android.storage.AtomicFile
-import fin.android.valuation.AssetDetail
 import fin.android.valuation.Gains
 import fin.android.valuation.Perf
 import fin.android.valuation.PerfMetrics
@@ -273,7 +272,10 @@ class AppRepository(
      */
     suspend fun setDisplayCurrency(ccy: String): List<String> = exclusive {
         val cfg = container.loadConfig()
-        container.saveConfig(cfg.copy(displayCurrency = ccy.trim().uppercase().ifBlank { null }))
+        val next = cfg.copy(displayCurrency = ccy.trim().uppercase().ifBlank { null })
+        container.saveConfig(next)
+        val effective = next.displayCurrency ?: ledger?.book?.config?.get("currency") ?: "EUR"
+        _state.update { (it as? AppState.Ready)?.copy(displayCurrency = effective) ?: it }
         refreshQuotesLocked() // already holding the lock
     }
 
@@ -284,19 +286,8 @@ class AppRepository(
     suspend fun setExtendedHours(on: Boolean): List<String> = exclusive {
         val cfg = container.loadConfig()
         container.saveConfig(cfg.copy(extendedHours = on))
+        _state.update { (it as? AppState.Ready)?.copy(extendedHours = on) ?: it }
         refreshQuotesLocked() // already holding the lock
-    }
-
-    /**
-     * One asset's detail, computed on demand (the fallback behind [AppState.Ready.assetDetails]).
-     * It stands on the same off-hours prints as the last emitted valuation, so the page a holder
-     * opens never contradicts the row they tapped.
-     */
-    fun assetDetail(assetId: String): AssetDetail? = ledger?.let {
-        Gains.assetDetail(
-            it.book, market, container.loadConfig().displayCurrency, LocalDate.now(clock), assetId,
-            priceOverrides = Quotes.current(offHours, clock.instant()).mapValues { p -> p.value.price },
-        )
     }
 
     suspend fun addTransaction(
@@ -448,7 +439,9 @@ class AppRepository(
     private fun emitReady(syncState: SyncState, refreshing: Boolean) {
         val l = ledger ?: return
         val today = LocalDate.now(clock)
-        val ref = container.loadConfig().displayCurrency // null → engine falls back to book/EUR
+        val cfg = container.loadConfig()
+        val ref = cfg.displayCurrency // null -> engine falls back to book/EUR
+        val displayCurrency = ref ?: l.book.config["currency"] ?: "EUR"
         // One screen, one price: the off-hours prints still in force drive the valuation AND every
         // figure shown beside it (the gains table's value column, each detail page's price/value).
         // Performance - [computePerf], the day move, the period gains - stays on published closes.
@@ -485,7 +478,7 @@ class AppRepository(
         )
         _state.value = AppState.Ready(
             valuation, perf, gains, l.book, syncState, refreshing, assetDetails, fxRates,
-            prints,
+            prints, displayCurrency, cfg.extendedHours, cfg.github,
         )
     }
 

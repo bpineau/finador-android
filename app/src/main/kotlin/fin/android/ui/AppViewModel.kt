@@ -10,7 +10,6 @@ import fin.android.data.AppContainer
 import fin.android.data.AppRepository
 import fin.android.data.AppState
 import fin.android.domain.AssetKind
-import fin.android.valuation.AssetDetail
 import fin.android.domain.TaxRule
 import fin.android.domain.TxKind
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,14 +19,11 @@ import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.time.LocalDate
 
-/** Summary of the configured remote, for the Settings screen. */
-data class RepoSummary(val owner: String, val repo: String, val path: String, val branch: String)
-
 /**
  * Drives the repository for the UI. Collects [state] in composables via
  * collectAsStateWithLifecycle; surfaces transient failures/messages through [message].
  */
-class AppViewModel(private val container: AppContainer) : ViewModel() {
+class AppViewModel(container: AppContainer) : ViewModel() {
     private val repo: AppRepository = container.repository
 
     val state: StateFlow<AppState> = repo.state
@@ -206,30 +202,6 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
      */
     fun setExtendedHours(on: Boolean) {
         viewModelScope.launch { notify(repo.setExtendedHours(on).firstOrNull()) }
-    }
-
-    /** The persisted extended-hours opt-in (default off), for the Settings switch. */
-    fun extendedHours(): Boolean =
-        runCatching { container.loadConfig().extendedHours }.getOrDefault(false)
-
-    /** The effective display currency (override → book's currency → EUR), for the Settings dropdown. */
-    fun displayCurrency(): String =
-        runCatching { container.loadConfig().displayCurrency }.getOrNull()
-            ?: (state.value as? AppState.Ready)?.book?.config?.get("currency")
-            ?: "EUR"
-
-    /**
-     * The per-asset detail for the detail screen. Reads the copy precomputed in [AppState.Ready]
-     * (instant); only falls back to an on-demand computation if it's somehow absent.
-     */
-    fun assetDetail(assetId: String): AssetDetail? =
-        (state.value as? AppState.Ready)?.assetDetails?.get(assetId) ?: repo.assetDetail(assetId)
-
-    /** Reads the persisted remote config for the Settings screen (no secrets). */
-    fun repoSummary(): RepoSummary? {
-        val cfg = runCatching { container.loadConfig() }.getOrNull() ?: return null
-        val gh = cfg.github ?: return null
-        return RepoSummary(gh.owner, gh.repo, gh.path, gh.branch)
     }
 
     companion object {

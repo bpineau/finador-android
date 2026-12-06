@@ -20,7 +20,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,8 +42,9 @@ import fin.android.valuation.AssetPeriodGain
 @Composable
 fun AssetDetailScreen(vm: AppViewModel, assetId: String, onBack: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val detail = remember(assetId, state) { vm.assetDetail(assetId) }
-    val offHours = (state as? AppState.Ready)?.offHours?.get(assetId)
+    val ready = state as? AppState.Ready
+    val detail = ready?.assetDetails?.get(assetId)
+    val offHours = ready?.offHours?.get(assetId)
 
     Scaffold(
         topBar = {

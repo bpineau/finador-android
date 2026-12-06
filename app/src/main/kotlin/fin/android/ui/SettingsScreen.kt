@@ -47,7 +47,7 @@ fun SettingsScreen(
     onManageAccounts: () -> Unit,
     onManageAssets: () -> Unit,
 ) {
-    val summary = remember { vm.repoSummary() }
+    val summary = ready.github
     val sync = ready.sync
 
     Scaffold(
@@ -82,8 +82,8 @@ fun SettingsScreen(
             }
 
             SettingsCard("Display") {
-                DisplayCurrencyRow(vm)
-                ExtendedHoursRow(vm)
+                DisplayCurrencyRow(ready.displayCurrency, vm::setDisplayCurrency)
+                ExtendedHoursRow(ready.extendedHours, vm::setExtendedHours)
             }
 
             SettingsCard("Sync") {
@@ -157,8 +157,7 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
 private val DISPLAY_CURRENCIES = listOf("EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD")
 
 @Composable
-private fun DisplayCurrencyRow(vm: AppViewModel) {
-    var current by remember { mutableStateOf(vm.displayCurrency()) }
+private fun DisplayCurrencyRow(current: String, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth(),
@@ -178,10 +177,7 @@ private fun DisplayCurrencyRow(vm: AppViewModel) {
                         text = { Text(code) },
                         onClick = {
                             expanded = false
-                            if (code != current) {
-                                current = code
-                                vm.setDisplayCurrency(code)
-                            }
+                            if (code != current) onSelect(code)
                         },
                     )
                 }
@@ -196,8 +192,7 @@ private fun DisplayCurrencyRow(vm: AppViewModel) {
  * never stored (parity with the Go reference's `value --extended`).
  */
 @Composable
-private fun ExtendedHoursRow(vm: AppViewModel) {
-    var on by remember { mutableStateOf(vm.extendedHours()) }
+private fun ExtendedHoursRow(on: Boolean, onToggle: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -217,10 +212,7 @@ private fun ExtendedHoursRow(vm: AppViewModel) {
         }
         Switch(
             checked = on,
-            onCheckedChange = {
-                on = it
-                vm.setExtendedHours(it)
-            },
+            onCheckedChange = onToggle,
         )
     }
 }

@@ -3,6 +3,7 @@ package fin.android.data
 import fin.android.domain.Book
 import fin.android.market.FxRate
 import fin.android.market.Quotes
+import fin.android.remote.GithubConfig
 import fin.android.remote.SyncState
 import fin.android.valuation.AssetDetail
 import fin.android.valuation.GainsReport
@@ -41,5 +42,11 @@ sealed interface AppState {
          * Shown labelled next to the line and never stored (see `Quotes.refreshExtended`).
          */
         val offHours: Map<String, Quotes.OffHoursPrint> = emptyMap(),
+        /** Effective display currency (configured override -> book's currency -> EUR). */
+        val displayCurrency: String = valuation.referenceCcy,
+        /** Whether extended-hours US pre/post-market prints are enabled in Settings. */
+        val extendedHours: Boolean = false,
+        /** Configured GitHub repository coordinates for Settings (no secrets). */
+        val github: GithubConfig? = null,
     ) : AppState
 }
