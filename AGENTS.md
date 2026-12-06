@@ -170,7 +170,7 @@ why the Makefile prints the summary line itself.
    though: run `make probe-device` before believing a red one (§7, "Every provider answers 429").
 4. Never claim a result you did not run.
 
-**Emulator.** `make setup-emulator` creates the AVD named after `compileSdk` (`test37` today);
+**Emulator.** `make setup-emulator` creates the AVD named after `compileSdk` (`test37.2` today);
 `make emulator` reuses or boots that AVD headless with a bounded wait, `make run` installs and launches, `make emulator-kill`
 stops it. `make smoke-release` wipes only the app on the named running AVD, even if a phone is
 connected. The AVDs hold no configured state, so the app lands on **Onboarding**: the smoke test

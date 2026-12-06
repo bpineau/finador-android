@@ -12,7 +12,7 @@ cd "$ROOT"
 
 # Everything below is derived from the build files, so this script cannot drift from them.
 JDK="$(sed -n 's/.*JavaLanguageVersion.of(\([0-9]*\)).*/\1/p' app/build.gradle.kts)"
-COMPILE_SDK="$(sed -n 's/.*compileSdk = \([0-9]*\).*/\1/p' app/build.gradle.kts)"
+COMPILE_SDK="$("$ROOT/scripts/environment.sh" compile-sdk)"
 GRADLE_VERSION="$(sed -n 's/.*gradle-\([0-9.]*\)-bin\.zip.*/\1/p' gradle/wrapper/gradle-wrapper.properties)"
 
 JAVA_HOME="$("$ROOT/scripts/environment.sh" java)"

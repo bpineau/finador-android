@@ -40,12 +40,26 @@ case "${1:-}" in
       printf '%s/Android/Sdk\n' "$HOME"
     fi
     ;;
+  compile-sdk)
+    # Supports both `compileSdk = 37` and the minor-SDK block (`version = release(37)` + `minorApiLevel = 2`).
+    major="$(sed -n 's/.*compileSdk = \([0-9]*\).*/\1/p' "$ROOT/app/build.gradle.kts")"
+    if [ -n "$major" ]; then printf '%s\n' "$major"; exit 0; fi
+    major="$(sed -n 's/.*version = release(\([0-9]*\)).*/\1/p' "$ROOT/app/build.gradle.kts")"
+    minor="$(sed -n 's/.*minorApiLevel = \([0-9]*\).*/\1/p' "$ROOT/app/build.gradle.kts")"
+    if [ -n "$major" ] && [ -n "$minor" ]; then printf '%s.%s\n' "$major" "$minor"; exit 0; fi
+    if [ -n "$major" ]; then printf '%s\n' "$major"; exit 0; fi
+    exit 1
+    ;;
   platform)
-    # Integer compileSdk targets the base platform, even if a later minor SDK is installed.
-    for platform in "$2/platforms/android-$3.0" "$2/platforms/android-$3"; do
+    # Minor compileSdk (e.g. 37.2) targets that exact platform; integer targets the base platform.
+    case "$3" in
+      *.*) candidates=("$2/platforms/android-$3") ;;
+      *)   candidates=("$2/platforms/android-$3.0" "$2/platforms/android-$3") ;;
+    esac
+    for platform in "${candidates[@]}"; do
       if [ -f "$platform/android.jar" ]; then printf '%s\n' "$platform"; exit 0; fi
     done
     exit 1
     ;;
-  *) echo 'usage: environment.sh java|sdk|platform SDK_ROOT COMPILE_SDK' >&2; exit 2 ;;
+  *) echo 'usage: environment.sh java|sdk|compile-sdk|platform SDK_ROOT COMPILE_SDK' >&2; exit 2 ;;
 esac

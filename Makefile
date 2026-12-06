@@ -6,7 +6,7 @@
 
 # Read from the build files, so this file cannot ask for a version the build does not want.
 JDK := $(shell sed -n 's/.*JavaLanguageVersion.of(\([0-9]*\)).*/\1/p' app/build.gradle.kts)
-COMPILE_SDK := $(shell sed -n 's/.*compileSdk = \([0-9]*\).*/\1/p' app/build.gradle.kts)
+COMPILE_SDK := $(shell scripts/environment.sh compile-sdk)
 
 # Setup, doctor and make use the same environment discovery, including Linux's JDK on PATH.
 JAVA_HOME ?= $(shell scripts/environment.sh java)

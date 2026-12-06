@@ -54,7 +54,7 @@ setup` prints those two steps for you if you run it on Linux with nothing instal
 | the Java **toolchain** in `app/build.gradle.kts` | pins compilation and tests to JDK 21; shared discovery selects the Gradle daemon JDK. Vendor and patch releases remain package-manager choices. |
 
 What the app is built with, all pinned: **JDK 21**, Gradle **9.9.3**, Android Gradle Plugin
-**9.5.3**, Kotlin **2.5.0**, Compose BOM **2026.09.00**, `compileSdk`/`targetSdk` **37**,
+**9.5.3**, Kotlin **2.5.0**, Compose BOM **2026.09.00**, `compileSdk` **37.2**, `targetSdk` **37**,
 `minSdk` **26**.
 
 ---
@@ -115,18 +115,18 @@ copy remains readable and writable offline. Subsequent launches use biometric un
 ## 4. Run it on an emulator
 
 ```sh
-make setup-emulator       # one-time: emulator + an API 37 system image + the AVD (~1.5 GB)
+make setup-emulator       # one-time: emulator + an API 37.2 system image + the AVD (~1.5 GB)
 make emulator             # boots it headless, with a 180-second startup limit
 make run                  # install + launch on it
 make emulator-kill        # stop it
 ```
 
-The AVD is named after the build's `compileSdk` (`test37` today); override with
+The AVD is named after the build's `compileSdk` (`test37.2` today); override with
 `make emulator AVD=other`. Setup checks the exact Google APIs image for the host ABI. Startup
 reuses that AVD if it is already running, prints the emulator log on failure, and accepts
 `EMULATOR_BOOT_TIMEOUT=300 make emulator` on slower hosts. If multiple devices are connected,
 use the printed serial with `ANDROID_SERIAL=emulator-5554 make run`. A visible window instead of headless:
-`$ANDROID_HOME/emulator/emulator -avd test37` in its own terminal.
+`$ANDROID_HOME/emulator/emulator -avd test37.2` in its own terminal.
 
 `make release && make smoke-release` wipes the app data on the named running AVD and launches the
 release APK there. It selects the AVD even when a phone is connected. `make reinstall` installs the

@@ -21,7 +21,8 @@ WANT_EMULATOR=0
 
 # Read from the build files, so this script cannot ask for a version the build does not want.
 JDK="$(sed -n 's/.*JavaLanguageVersion.of(\([0-9]*\)).*/\1/p' app/build.gradle.kts)"
-COMPILE_SDK="$(sed -n 's/.*compileSdk = \([0-9]*\).*/\1/p' app/build.gradle.kts)"
+COMPILE_SDK="$("$ROOT/scripts/environment.sh" compile-sdk)"
+COMPILE_SDK_MAJOR="${COMPILE_SDK%%.*}"
 
 say()  { printf '\n==> %s\n' "$1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -130,9 +131,17 @@ if "$ROOT/scripts/environment.sh" platform "$ANDROID_HOME" "$COMPILE_SDK" >/dev/
   echo "platforms;android-${COMPILE_SDK}: already here"
 else
   echo "platforms;android-${COMPILE_SDK}: installing"
-  sdk_install "platforms;android-${COMPILE_SDK}.0" ||
-    sdk_install "platforms;android-${COMPILE_SDK}" ||
-    { echo "ERROR: no platform package for compileSdk ${COMPILE_SDK}"; exit 1; }
+  case "$COMPILE_SDK" in
+    *.*)
+      sdk_install "platforms;android-${COMPILE_SDK}" ||
+        { echo "ERROR: no platform package for compileSdk ${COMPILE_SDK}"; exit 1; }
+      ;;
+    *)
+      sdk_install "platforms;android-${COMPILE_SDK}.0" ||
+        sdk_install "platforms;android-${COMPILE_SDK}" ||
+        { echo "ERROR: no platform package for compileSdk ${COMPILE_SDK}"; exit 1; }
+      ;;
+  esac
 fi
 
 # The Android Gradle Plugin downloads the exact build-tools revision it wants on the first build
@@ -141,8 +150,8 @@ fi
 if ls "${ANDROID_HOME}"/build-tools >/dev/null 2>&1 && [ -n "$(ls "${ANDROID_HOME}"/build-tools)" ]; then
   echo "build-tools: already here ($(ls "${ANDROID_HOME}"/build-tools | sort -V | tr '\n' ' '))"
 else
-  echo "build-tools;${COMPILE_SDK}.0.0: installing"
-  sdk_install "build-tools;${COMPILE_SDK}.0.0" || echo "note: left to the first build"
+  echo "build-tools;${COMPILE_SDK_MAJOR}.0.0: installing"
+  sdk_install "build-tools;${COMPILE_SDK_MAJOR}.0.0" || echo "note: left to the first build"
 fi
 
 # ---------------------------------------------------------------------------
@@ -154,18 +163,30 @@ if [ "$WANT_EMULATOR" = "1" ]; then
   [ -x "${ANDROID_HOME}/emulator/emulator" ] && echo "emulator: already here" ||
     { echo "emulator: installing"; sdk_install "emulator"; }
 
-  IMAGE="system-images;android-${COMPILE_SDK}.0;google_apis;${ABI}"
-  if [ -f "${ANDROID_HOME}/system-images/android-${COMPILE_SDK}.0/google_apis/${ABI}/system.img" ]; then
-    echo "$IMAGE: already here"
-  elif [ -f "${ANDROID_HOME}/system-images/android-${COMPILE_SDK}/google_apis/${ABI}/system.img" ]; then
-    IMAGE="system-images;android-${COMPILE_SDK};google_apis;${ABI}"
-    echo "$IMAGE: already here"
-  else
-    echo "$IMAGE: installing (~1.5 GB)"
-    sdk_install "$IMAGE" || {
-      IMAGE="system-images;android-${COMPILE_SDK};google_apis;${ABI}"
-      echo "retrying as $IMAGE"; sdk_install "$IMAGE"
-    }
+  case "$COMPILE_SDK" in
+    *.*) img_specs=("android-${COMPILE_SDK};google_apis_ps16k" "android-${COMPILE_SDK};google_apis") ;;
+    *)   img_specs=("android-${COMPILE_SDK}.0;google_apis" "android-${COMPILE_SDK}.0;google_apis_ps16k" "android-${COMPILE_SDK};google_apis") ;;
+  esac
+  IMAGE=""
+  for spec in "${img_specs[@]}"; do
+    dir_api="${spec%%;*}"
+    flavor="${spec#*;}"
+    if [ -f "${ANDROID_HOME}/system-images/${dir_api}/${flavor}/${ABI}/system.img" ]; then
+      IMAGE="system-images;${dir_api};${flavor};${ABI}"
+      echo "$IMAGE: already here"
+      break
+    fi
+  done
+  if [ -z "$IMAGE" ]; then
+    for spec in "${img_specs[@]}"; do
+      candidate="system-images;${spec};${ABI}"
+      echo "$candidate: installing (~1.5 GB)"
+      if sdk_install "$candidate"; then
+        IMAGE="$candidate"
+        break
+      fi
+    done
+    [ -n "$IMAGE" ] || { echo "ERROR: no system image for compileSdk ${COMPILE_SDK}"; exit 1; }
   fi
 
   AVD="test${COMPILE_SDK}"
