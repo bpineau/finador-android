@@ -5,6 +5,7 @@ package fin.android.net
 
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.nio.charset.Charset
 import java.nio.charset.IllegalCharsetNameException
@@ -26,7 +27,8 @@ import javax.net.ssl.HttpsURLConnection
  *
  * - [url], which builds `base?a=1&b=2` with the values escaped;
  * - [send], which performs one request with headers, an optional body, timeouts, and ONE retry
- *   when the host throttles (429), fails (5xx) or does not answer at all;
+ *   when the host throttles (429), fails (5xx) or cannot be reached (connection error, never a
+ *   read timeout);
  * - [Response], which always reports a status and a body, including for a 4xx/5xx - the platform
  *   throws on those and hands the body over on a separate stream, which is the one sharp edge of
  *   this API and is handled here so no caller has to know about it.
@@ -125,8 +127,9 @@ internal object Http {
 
     /**
      * Sends one request and returns what came back, retrying ONCE when the host throttles (429),
-     * fails (5xx) or does not answer. Never throws: a transport failure is a [Response] with
-     * `code == 0`.
+     * fails (5xx) or fails to connect / drops the connection. A read timeout is NOT retried: the
+     * request was already sent and a slow server would only double the wait (and repeat a mutating
+     * PUT). Never throws: a transport failure is a [Response] with `code == 0`.
      *
      * [body], when given, is sent as UTF-8 with a `Content-Type: application/json` header unless
      * [headers] already names one. Every provider in this app posts JSON.
@@ -141,12 +144,14 @@ internal object Http {
     ): Response {
         var last = Response(0, "")
         repeat(ATTEMPTS) { attempt ->
-            last = attempt(url, method, headers, body, connectTimeoutMs, readTimeoutMs)
-            val retriable = !last.answered || last.code == 429 || last.code >= 500
-            if (!retriable || attempt == ATTEMPTS - 1) return last
+            val result = attempt(url, method, headers, body, connectTimeoutMs, readTimeoutMs)
+            last = result.response
+            if (!result.retriable || attempt == ATTEMPTS - 1) return last
         }
         return last
     }
+
+    private data class Attempt(val response: Response, val retriable: Boolean)
 
     /**
      * One attempt. A [HttpURLConnection] is single-use, so the retry in [send] builds a fresh one
@@ -160,8 +165,9 @@ internal object Http {
         body: String?,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
-    ): Response {
+    ): Attempt {
         var conn: HttpURLConnection? = null
+        var connected = false
         return try {
             conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
                 // Offer a handshake today's anti-bot edges recognise; see net/Tls.kt for the
@@ -176,8 +182,15 @@ internal object Http {
                         setRequestProperty("Content-Type", MEDIA_JSON)
                     }
                     doOutput = true
-                    outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
                 }
+            }
+            if (body != null) {
+                conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+            } else {
+                // Connect explicitly before reading the response so a connect timeout stays
+                // distinct from a read timeout once the socket is established.
+                conn.connect()
+                connected = true
             }
             // Reading the status is what actually performs the exchange.
             val code = conn.responseCode
@@ -186,9 +199,19 @@ internal object Http {
             // otherwise be silent. Either stream may legitimately be null (a 204, a HEAD).
             val stream = if (code in 200..399) conn.inputStream else conn.errorStream
             val text = stream?.use { it.readBytes().toString(charsetOf(conn.contentType)) }.orEmpty()
-            Response(code, text, conn.headerFields.filterKeys { it != null }.mapKeys { it.key!! })
+            val response = Response(code, text, conn.headerFields.filterKeys { it != null }.mapKeys { it.key!! })
+            Attempt(response, retriable = code == 429 || code >= 500)
+        } catch (e: SocketTimeoutException) {
+            // Once connected, a timeout means the request was already sent and the server is slow:
+            // do not retry. For requests with a body, only retry an explicit connect timeout.
+            val isConnectTimeout = if (body == null) {
+                !connected
+            } else {
+                e.message?.contains("connect", ignoreCase = true) == true
+            }
+            Attempt(Response(0, "", failure = e), retriable = isConnectTimeout)
         } catch (e: IOException) {
-            Response(0, "", failure = e)
+            Attempt(Response(0, "", failure = e), retriable = true)
         } finally {
             conn?.disconnect()
         }
