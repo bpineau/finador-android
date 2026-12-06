@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -117,7 +118,7 @@ fun AppRoot(vm: AppViewModel, activity: FragmentActivity) {
             }
         }
         is AppState.Onboarding -> Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
-            Box(Modifier.padding(padding)) { OnboardingScreen(vm) }
+            Box(Modifier.padding(padding).consumeWindowInsets(padding)) { OnboardingScreen(vm) }
         }
         is AppState.Locked -> Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
             Box(Modifier.padding(padding)) { UnlockScreen(vm, activity) }
