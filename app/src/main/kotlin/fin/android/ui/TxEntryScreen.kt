@@ -218,8 +218,9 @@ internal fun validateTransaction(
 ): String? {
     if (account == null) return "Pick an account"
     if (kind in needsAsset && asset == null) return "Pick an asset for ${kind.name}"
-    runCatching { LocalDate.parse(dateText.trim(), DateTimeFormatter.ISO_LOCAL_DATE) }
-        .getOrElse { return "Date must be yyyy-MM-dd" }
+    if (runCatching { LocalDate.parse(dateText.trim(), DateTimeFormatter.ISO_LOCAL_DATE) }.isFailure) {
+        return "Date must be yyyy-MM-dd"
+    }
     val parsedQty = if (kind == TxKind.buy || kind == TxKind.sell) {
         qty.trim().toBigDecimalOrNull() ?: return "Quantity must be a number"
     } else BigDecimal.ZERO
