@@ -182,8 +182,8 @@ fun AssetEditorScreen(vm: AppViewModel, ready: AppState.Ready, assetId: String?,
 }
 
 /** A withholding fraction (0.15) as a percentage number string ("15"), trailing zeros trimmed. */
-private fun withholdingPercent(fraction: Double): String =
-    BigDecimal(fraction).multiply(HUNDRED_ASSET).stripTrailingZeros().toPlainString()
+internal fun withholdingPercent(fraction: Double): String =
+    BigDecimal.valueOf(fraction).multiply(HUNDRED_ASSET).stripTrailingZeros().toPlainString()
 
 /** Parses the % field into a fraction (15 → 0.15), or null when blank. */
 private fun withholdingFraction(pct: String): Double? {
