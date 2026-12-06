@@ -12,13 +12,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,8 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -40,12 +41,12 @@ fun OnboardingScreen(vm: AppViewModel) {
     var repo by remember { mutableStateOf("") }
     var path by remember { mutableStateOf("portfolio.fin") }
     var branch by remember { mutableStateOf("master") }
-    var token by remember { mutableStateOf("") }
-    var pass by remember { mutableStateOf("") }
+    val token = rememberTextFieldState()
+    val pass = rememberTextFieldState()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.onboardError.collectAsStateWithLifecycle()
 
-    val canConnect = owner.isNotBlank() && repo.isNotBlank() && token.isNotBlank() && pass.isNotBlank() && !busy
+    val canConnect = owner.isNotBlank() && repo.isNotBlank() && token.text.isNotBlank() && pass.text.isNotBlank() && !busy
 
     Column(
         modifier = Modifier
@@ -102,27 +103,21 @@ fun OnboardingScreen(vm: AppViewModel) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
-                value = token,
-                onValueChange = { token = it },
+            OutlinedSecureTextField(
+                state = token,
                 label = { Text("GitHub token (PAT)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                textObfuscationMode = TextObfuscationMode.Hidden,
                 modifier = Modifier.weight(1f),
             )
-            FilledTonalIconButton(onClick = { readClipboard(context)?.let { token = it } }) {
+            FilledTonalIconButton(onClick = { readClipboard(context)?.let { token.setTextAndPlaceCursorAtEnd(it) } }) {
                 Icon(FinIcons.ContentPaste, contentDescription = "Paste token")
             }
         }
 
-        OutlinedTextField(
-            value = pass,
-            onValueChange = { pass = it },
+        OutlinedSecureTextField(
+            state = pass,
             label = { Text("Passphrase") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            textObfuscationMode = TextObfuscationMode.Hidden,
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
@@ -137,7 +132,7 @@ fun OnboardingScreen(vm: AppViewModel) {
 
         Spacer(Modifier.height(8.dp))
         Button(
-            onClick = { vm.onboard(owner, repo, path, branch, token, pass) },
+            onClick = { vm.onboard(owner, repo, path, branch, token.text.toString(), pass.text.toString()) },
             enabled = canConnect,
             modifier = Modifier.fillMaxWidth(),
         ) {

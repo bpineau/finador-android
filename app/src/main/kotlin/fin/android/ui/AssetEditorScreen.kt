@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +47,6 @@ private val HUNDRED_ASSET = BigDecimal(100)
  * currency, group, comma-separated aliases, and a withholding % (shown for securities). Asset ids
  * are generated, never edited.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AssetEditorScreen(vm: AppViewModel, ready: AppState.Ready, assetId: String?, onDone: () -> Unit) {
     val existing = assetId?.let { ready.book.assets[it] }

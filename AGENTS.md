@@ -441,7 +441,7 @@ Each of these cost real debugging once. Symptom, cause, what to do.
   compatibility implementation without relying on Core's no-op fingerprint helper. The app keeps the
   existing `BiometricPrompt` flow on `FragmentActivity` without adding `biometric-compose`; migrating
   to `registerForAuthenticationResult` / `ComponentActivity` is optional and deferred
-  (`docs/maintainability.md` §4). Material3 opt-ins retain documented fallbacks (§12).
+  (`docs/maintainability.md` §4). There are currently zero `@OptIn` experimental APIs (§12).
 - **Navigation 3 owns rendering and predictive back.** NavigationState owns eleven typed routes
   and three tab stacks, saved through its concrete serializer. Keep inactive tab state decorators
   alive; test tab/detail back, rotation and process restoration when changing it (§3).

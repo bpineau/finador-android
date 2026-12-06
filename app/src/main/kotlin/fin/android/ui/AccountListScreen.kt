@@ -14,7 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,7 +40,6 @@ import fin.android.domain.ratePercent
  * Settings (a rarely-used screen that doesn't deserve a permanent bottom-bar slot). Account/asset
  * creation that used to be desktop-only now lives here too.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountListScreen(
     vm: AppViewModel,

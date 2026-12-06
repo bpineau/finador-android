@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +44,6 @@ private val HUNDRED = BigDecimal(100)
  * Create (accountId == null) or edit an account. Mirrors the desktop fields: name, currency,
  * tax mode + rate, and comma-separated aliases. Account ids are generated, never edited.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountEditorScreen(vm: AppViewModel, ready: AppState.Ready, accountId: String?, onDone: () -> Unit) {
     val existing = accountId?.let { ready.book.accounts[it] }

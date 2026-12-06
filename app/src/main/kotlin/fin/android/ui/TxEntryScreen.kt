@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,7 +42,6 @@ import java.time.format.DateTimeFormatter
 private val cashKinds = setOf(TxKind.deposit, TxKind.withdraw)
 private val needsAsset = setOf(TxKind.buy, TxKind.sell, TxKind.dividend)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TxEntryScreen(vm: AppViewModel, ready: AppState.Ready, onDone: () -> Unit) {
     val book = ready.book

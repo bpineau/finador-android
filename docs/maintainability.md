@@ -13,7 +13,7 @@ Review upstream guidance during the yearly wave in README section 6.
 | Kotlin and Compose compiler | JetBrains, Google | Language and Compose compilation | Keep compiler plugins on one version |
 | kotlinx-serialization-json | JetBrains | Typed JSON | Keep generated serializers |
 | kotlinx-coroutines-android | JetBrains | Android dispatcher and structured concurrency | Keep |
-| Compose UI and Material3 | AndroidX | Screens and widgets | Keep, opt-ins in section 12 |
+| Compose UI and Material3 | AndroidX | Screens and widgets | Keep, no opt-ins needed (section 12) |
 | Activity, Lifecycle, Core | AndroidX | Activity, ViewModel and platform compatibility | Keep |
 | Navigation 3 runtime and UI | AndroidX | Destination state and predictive back | Keep, section 3 |
 | Biometric | AndroidX | Authentication down to minSdk 26 | Keep stable (1.4.0), section 4 |
@@ -210,11 +210,11 @@ crypto or adopting biometric beta APIs while a stable system-credential fallback
 
 ## 12. Experimental APIs
 
-Nine function-scoped ExperimentalMaterial3Api opt-ins cover TopAppBar and exposed dropdowns.
-There are no compiler-wide opt-ins or experimental coroutine APIs. The fallback is stable Compose
-primitives: Surface/Row/Text/IconButton for a bar, OutlinedTextField plus DropdownMenu for selection.
-Do not reimplement working widgets just to remove annotations. Recount the call sites when updating
-Material3, because APIs can become stable. Source errors at a deliberate bump remain visible gates.
+There are currently zero experimental opt-ins in the codebase (no function-scoped Material3 opt-ins,
+no compiler-wide opt-ins and no experimental coroutine APIs). Compose BOM 2026.12.00 (Material3
+1.5.0) graduated TopAppBar and exposed dropdowns to stable APIs, removing all nine previous
+ExperimentalMaterial3Api call sites. Re-check on future Material3 updates before adding any new
+opt-in, and document a stable fallback first.
 
 ## 13. Environment and dependency verification
 
