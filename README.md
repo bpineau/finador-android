@@ -45,7 +45,7 @@ setup` prints those two steps for you if you run it on Linux with nothing instal
 
 | Piece | What it guarantees |
 |---|---|
-| `./gradlew` (the wrapper) | downloads **Gradle 9.9.1** and checks its SHA-256 before running. Never `brew install gradle`. |
+| `./gradlew` (the wrapper) | downloads **Gradle 9.9.3** and checks its SHA-256 before running. Never `brew install gradle`. |
 | `gradle/libs.versions.toml` | the one list of dependencies, each at an **exact** version: no `+`, no ranges, no snapshots. |
 | a version-catalog bump + `make test build lint crossimpl` | how a dependency is upgraded and proven. |
 | `make test` | the unit suite on the host JVM, no device needed (the engine layers are pure Kotlin). |
@@ -53,7 +53,7 @@ setup` prints those two steps for you if you run it on Linux with nothing instal
 | `make doctor` / `make setup` | check / install everything the build needs (JDK, SDK, platform, build-tools, licences). |
 | the Java **toolchain** in `app/build.gradle.kts` | pins compilation and tests to JDK 21; shared discovery selects the Gradle daemon JDK. Vendor and patch releases remain package-manager choices. |
 
-What the app is built with, all pinned: **JDK 21**, Gradle **9.9.1**, Android Gradle Plugin
+What the app is built with, all pinned: **JDK 21**, Gradle **9.9.3**, Android Gradle Plugin
 **9.5.1**, Kotlin **2.4.21**, Compose BOM **2026.09.00**, `compileSdk`/`targetSdk` **37**,
 `minSdk` **26**.
 
