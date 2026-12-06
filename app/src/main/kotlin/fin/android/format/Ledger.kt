@@ -159,16 +159,16 @@ class Ledger internal constructor(
         /**
          * Opens and fully verifies a `.fin` byte stream under [passphrase].
          * @throws BadPasswordOrCorruptException wrong passphrase or tampered/corrupt file.
-         * @throws UnsupportedFormatException unknown format version or record kind.
+         * @throws UnsupportedFormatException unknown format version, record kind or enum value.
          */
         fun open(bytes: ByteArray, passphrase: String): Ledger {
             val raw = Log.open(bytes, passphrase)
             val book = try {
                 Replay.fold(raw.entries)
             } catch (e: UnsupportedFormatException) {
-                throw e // unknown record kind - must stay distinct
+                throw e // unknown record kind or enum value - must stay distinct
             } catch (e: Exception) {
-                // Authenticated but malformed payload (bad decimal/date/enum, missing field): the file
+                // Authenticated but malformed payload (bad decimal/date, missing field): the file
                 // is effectively corrupt. Honors the documented @throws instead of leaking a raw JVM exception.
                 throw BadPasswordOrCorruptException(e)
             }

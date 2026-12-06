@@ -107,4 +107,76 @@ class ForwardCompatibilityTest {
             assertTrue(e.message!!.contains("budget"))
         }
     }
+
+    /**
+     * Rule 3 also covers enumerated fields (`tx.kind`, `asset.kind`, `acct.tax` mode): an unknown
+     * enum value surfaces as [UnsupportedFormatException], never [BadPasswordOrCorruptException],
+     * so Sync never mistakes a future ledger for a corrupt file and never falls back to `.bak`.
+     */
+    @Test fun anUnknownEnumValueIsUnsupportedFormatNotCorrupt() {
+        val cases = listOf(
+            "split" to Envelope(
+                "tx",
+                Rfc3339.now(),
+                buildJsonObject {
+                    put("id", "tx-split")
+                    put("date", "2026-01-05")
+                    put("account", "acct-zephyr")
+                    put("kind", "split")
+                    put("qty", "2")
+                    put("amount", buildJsonObject { put("amount", "0"); put("ccy", "EUR") })
+                },
+            ),
+            "crypto" to Envelope(
+                "asset",
+                Rfc3339.now(),
+                buildJsonObject {
+                    put("id", "as-future")
+                    put("kind", "crypto")
+                    put("name", "Future Asset")
+                    put("ccy", "EUR")
+                },
+            ),
+            "flat" to Envelope(
+                "acct",
+                Rfc3339.now(),
+                buildJsonObject {
+                    put("id", "acct-future")
+                    put("name", "Future Envelope")
+                    put("ccy", "EUR")
+                    put("tax", "flat:25%")
+                },
+            ),
+        )
+        for ((token, env) in cases) {
+            val l = ledger()
+            val bytes = Writer.serialize(l.header, l.keys, Writer.append(l.header, l.keys, l.entries, listOf(env)))
+            try {
+                Ledger.open(bytes, pw)
+                throw AssertionError("unknown enum $token must be refused")
+            } catch (e: UnsupportedFormatException) {
+                assertTrue("message ${e.message} should name $token", e.message!!.contains(token))
+            }
+        }
+
+        // Genuinely malformed tax syntax remains a corrupt payload, not an unsupported format.
+        val l = ledger()
+        val corrupt = Envelope(
+            "acct",
+            Rfc3339.now(),
+            buildJsonObject {
+                put("id", "acct-bad")
+                put("name", "Corrupt")
+                put("ccy", "EUR")
+                put("tax", "nonsense")
+            },
+        )
+        val bytes = Writer.serialize(l.header, l.keys, Writer.append(l.header, l.keys, l.entries, listOf(corrupt)))
+        try {
+            Ledger.open(bytes, pw)
+            throw AssertionError("malformed tax syntax must fail")
+        } catch (_: BadPasswordOrCorruptException) {
+            // expected
+        }
+    }
 }

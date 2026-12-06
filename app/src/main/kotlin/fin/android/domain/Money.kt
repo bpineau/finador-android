@@ -2,6 +2,9 @@ package fin.android.domain
 
 import java.math.BigDecimal
 
+/** Thrown when a wire enum carries a value unknown to this client (format evolution, FORMAT.md §8). */
+class UnknownWireEnumException(message: String) : IllegalStateException(message)
+
 /** Exact monetary amount in a currency. Decimals are arbitrary-precision (never floats). */
 data class Money(val amount: BigDecimal, val ccy: String)
 
@@ -12,7 +15,7 @@ enum class AssetKind(val wire: String) {
 
     companion object {
         fun fromWire(s: String): AssetKind =
-            entries.firstOrNull { it.wire == s } ?: error("unknown asset kind: $s")
+            entries.firstOrNull { it.wire == s } ?: throw UnknownWireEnumException("unknown asset kind: $s")
     }
 }
 
@@ -22,7 +25,7 @@ enum class TxKind {
 
     companion object {
         fun fromWire(s: String): TxKind =
-            entries.firstOrNull { it.name == s } ?: error("unknown tx kind: $s")
+            entries.firstOrNull { it.name == s } ?: throw UnknownWireEnumException("unknown tx kind: $s")
     }
 }
 
@@ -54,7 +57,7 @@ sealed class TaxRule {
             return when (kind) {
                 "gains" -> Gains(rate)
                 "value" -> Value(rate)
-                else -> error("bad tax rule kind: $kind")
+                else -> throw UnknownWireEnumException("unknown tax rule kind: $kind")
             }
         }
     }
