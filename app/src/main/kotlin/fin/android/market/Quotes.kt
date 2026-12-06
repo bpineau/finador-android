@@ -14,6 +14,10 @@ import java.math.MathContext
 import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.abs
 
 /**
@@ -157,6 +161,28 @@ object Quotes {
         multi: MultiSource = MultiSource.default(),
         yahoo: Yahoo = Yahoo(),
         extendedHours: Boolean = false,
+    ): Refresh = refreshDetailed(
+        book = book,
+        existing = existing,
+        from = from,
+        now = now,
+        referenceCcy = referenceCcy,
+        multi = multi,
+        yahoo = yahoo,
+        extendedHours = extendedHours,
+        parallel = true,
+    )
+
+    internal fun refreshDetailed(
+        book: Book,
+        existing: MarketData?,
+        from: LocalDate?,
+        now: LocalDate,
+        referenceCcy: String?,
+        multi: MultiSource,
+        yahoo: Yahoo,
+        extendedHours: Boolean,
+        parallel: Boolean,
     ): Refresh {
         val baseFloor = from ?: now.minusYears(PRICE_HISTORY_YEARS)
         // The effective display currency must have its FX series fetched too, so a value/gain
@@ -179,6 +205,12 @@ object Quotes {
         // asset id -> the employee-savings fund it is, the nowcast's targets. Kept apart from
         // spotTargets because no quote provider covers an FCPE: its live price is an estimate.
         val fundTargets = LinkedHashMap<String, AirfundFund>()
+        // Daily fetch plans partitioned by primary host: Airfund, Yahoo (tickers + FX + proxies),
+        // and ISIN-only (FT / Morningstar). Within each host, calls stay strictly serial; across
+        // distinct hosts, lanes overlap so slow hosts hide behind each other.
+        val airfundPlans = mutableListOf<AssetFetchPlan>()
+        val yahooAssetPlans = mutableListOf<AssetFetchPlan>()
+        val isinAssetPlans = mutableListOf<AssetFetchPlan>()
 
         for (asset in book.assets.values) {
             currencies.add(asset.ccy)
@@ -192,68 +224,23 @@ object Quotes {
             } else {
                 asset.ticker?.let { spotTargets[asset.id] = Triple(it, asset.ccy, key) }
             }
-            // A series fetched for another instrument (the ticker, ISIN or currency was edited,
-            // maybe on another device) holds numbers that are not this asset's, possibly in another
-            // currency: drop them and fetch afresh (mirrors Go's refresh).
-            if (asset.id in invalidated) {
-                warnings += instrumentChangedWarning(asset)
-            }
             val assetFloor = priceHistoryFloor(book, asset.id, baseFloor)
-            var cached = prices[asset.id]
+            val cached = prices[asset.id]
             // Already fetched today and back-filled to the floor: skip the daily pass (Go refresh.go:63).
             // The batched spot pass below still updates today's live price.
             if (isFreshDaily(cached, assetFloor, now)) continue
-            var reqFrom = priceFetchFrom(book, asset.id, cached, baseFloor)
-            var daily = multi.daily(Ref(asset.ticker, asset.isin), reqFrom) ?: continue
-            // The declared currency is the contract here exactly as it is on the spot pass below: a
-            // series served in another currency (an FT twin listing) would be merged into a series
-            // the valuation reads as the declared one, and persisted. Skipping leaves `fetchedAt`
-            // unstamped, so a later run tries again (mirrors Go).
-            //
-            // The comparison goes through [Units.same], never a bare `!=`: a venue SUB-UNIT is the
-            // same money as its currency (the provider has already rescaled the numbers), and a
-            // London line answering "GBp" for a GBP holding is a match, not a mismatch. Reading it
-            // as one is what used to leave such a holding at its cost basis for ever.
-            if (!Units.same(daily.currency, asset.ccy)) continue
-            // A source that RESTATES its history - a share split, a currency redenomination, a
-            // class merge - answers the overlap day with a different close. The fetch above is
-            // incremental (it starts at the point before the last cached one), so merging such an
-            // answer would leave the old scale in front of the new one: a permanent cliff the
-            // valuation, the chart and the TWR all read as a session that never happened (after a
-            // 4:1 split, -75%). Rebuild the whole series from the source instead (Go D40).
-            val restatement = restated(cached, daily.closes)
-            if (restatement != null) {
-                val label = asset.ticker ?: asset.isin ?: asset.name
-                val full = multi.daily(Ref(asset.ticker, asset.isin), assetFloor)
-                if (full == null || !Units.same(full.currency, asset.ccy)) {
-                    warnings += "$label: the source restated its history (split or redenomination) " +
-                        "and the deep re-fetch failed: quotes ignored"
-                    continue
-                }
-                // Name the event when it looks like a split, and say which quantities the ledger
-                // owes: the series is now split-adjusted over its whole history and the ledger is
-                // not, so the position reads at 1/N of reality until a record fixes it (Go D47).
-                // The advice comes FIRST, since the holder is shown one message.
-                splitAdvice(book, asset.id, label, restatement)?.let { warnings += it }
-                warnings += "$label: history restated by the source on ${restatement.on} " +
-                    "(split or redenomination) - series rebuilt from $assetFloor; check the ledger quantities"
-                cached = null
-                reqFrom = assetFloor
-                daily = full
+            val plan = AssetFetchPlan(
+                asset = asset,
+                key = key,
+                floor = assetFloor,
+                cached = cached,
+                reqFrom = priceFetchFrom(book, asset.id, cached, baseFloor),
+            )
+            when {
+                fund != null -> airfundPlans += plan
+                asset.ticker != null -> yahooAssetPlans += plan
+                else -> isinAssetPlans += plan
             }
-            val newHistFrom = earlierOf(cached?.histFrom, reqFrom)
-            prices[asset.id] = (cached ?: PriceSeries())
-                .merge(daily.closes)
-                .copy(fetchedAt = now, histFrom = newHistFrom, quote = key)
-            if (daily.dividends.isNotEmpty()) {
-                // Upsert by ex-date (mirror Go's mergeDividends): an incremental fetch returns only a
-                // recent window, so overwriting would drop previously-cached historical dividends.
-                val byDate = LinkedHashMap<LocalDate, DividendEvent>()
-                for (d in dividends[asset.id].orEmpty()) byDate[d.exDate] = d
-                for (d in daily.dividends) byDate[d.exDate] = d
-                dividends[asset.id] = byDate.values.sortedBy { it.exDate }
-            }
-            daily.currency?.let { currencies.add(it) }
         }
         for (account in book.accounts.values) currencies.add(account.ccy)
         // A currency reaches the book a THIRD way: on the record itself. A fee charged in JPY, a
@@ -263,31 +250,145 @@ object Quotes {
         for (tx in book.txs.values) currencies.add(tx.amount.ccy)
         currencies.add(refCcy)
 
-        // The nowcast proxies (mirrors Go `refreshProxies`, internal/market/refresh.go:645-693).
-        // Fetched once a day over a short lookback around the last published NAV and replaced whole
-        // (adjusted closes restate on distributions). Cached under a reserved key; raw open-to-close
-        // ratios for NavAnchor.OPEN funds stay in [proxyOpens] so skipped intraday refreshes keep
-        // their open anchor. Estimates themselves are still never stored.
+        // The rate is needed AT THE DATE the record carries, not today: a historical deposit is
+        // crossed at the rate of its own day. The FX floor therefore reaches a week before the
+        // oldest record of the book, whatever window the caller asked for (Go D43).
+        val fxFloor = fxHistoryFloor(book, baseFloor)
+        val fxPlans = currencies
+            .filter { it != "USD" }
+            .mapNotNull { ccy ->
+                val cachedFx = fx[ccy]
+                if (isFreshDaily(cachedFx, fxFloor, now)) {
+                    null
+                } else {
+                    FxFetchPlan(ccy, cachedFx, fxFetchFrom(book, cachedFx, baseFloor))
+                }
+            }
+
         val proxiesBySymbol = LinkedHashMap<String, MutableList<Pair<String, AirfundFund>>>()
         for ((assetId, fund) in fundTargets) {
             proxiesBySymbol.getOrPut(fund.proxy) { mutableListOf() }.add(assetId to fund)
         }
         val proxies = fundTargets.values.distinctBy { it.proxy }
-        for (fund in proxies) {
-            val key = Nowcast.proxyKey(fund.proxy)
-            val cachedProxy = prices[key]
-            if (cachedProxy?.fetchedAt != null && !cachedProxy.fetchedAt.isBefore(now) && cachedProxy.histFrom != null) {
-                continue
+        val staleProxies = proxies.filter { fund ->
+            val cachedProxy = prices[Nowcast.proxyKey(fund.proxy)]
+            cachedProxy?.fetchedAt == null || cachedProxy.fetchedAt.isBefore(now) || cachedProxy.histFrom == null
+        }
+
+        val hasAirfundWork = airfundPlans.isNotEmpty()
+        val hasIsinWork = isinAssetPlans.isNotEmpty()
+        val hasYahooWork = yahooAssetPlans.isNotEmpty() || fxPlans.isNotEmpty() || staleProxies.isNotEmpty()
+        val activeLanes = listOf(hasAirfundWork, hasIsinWork, hasYahooWork).count { it }
+
+        val assetResults = LinkedHashMap<String, AssetFetchOutcome>()
+        val fxResults = LinkedHashMap<String, Pair<LocalDate, PriceSeries?>>()
+        val proxyResults = LinkedHashMap<String, Pair<LocalDate, DailyData?>>()
+
+        fun fetchProxies(airfundOutcomes: Map<String, AssetFetchOutcome>): Map<String, Pair<LocalDate, DailyData?>> {
+            val out = LinkedHashMap<String, Pair<LocalDate, DailyData?>>()
+            for (fund in staleProxies) {
+                val group = proxiesBySymbol.getValue(fund.proxy)
+                val earliestNav = group
+                    .mapNotNull { (assetId, _) ->
+                        val series = (airfundOutcomes[assetId] as? AssetFetchOutcome.Updated)?.series ?: prices[assetId]
+                        series?.points?.lastOrNull()?.date
+                    }
+                    .minOrNull()
+                val start = earliestNav?.minusDays(PROXY_LOOKBACK_DAYS) ?: now.minusDays(2 * PROXY_LOOKBACK_DAYS)
+                out[fund.proxy] = start to multi.daily(Ref(fund.proxy, null), start)
             }
-            val group = proxiesBySymbol.getValue(fund.proxy)
-            val earliestNav = group
-                .mapNotNull { (assetId, _) -> prices[assetId]?.points?.lastOrNull()?.date }
-                .minOrNull()
-            val start = earliestNav?.minusDays(PROXY_LOOKBACK_DAYS) ?: now.minusDays(2 * PROXY_LOOKBACK_DAYS)
-            val daily = multi.daily(Ref(fund.proxy, null), start) ?: continue
+            return out
+        }
+
+        if (parallel && activeLanes > 1) {
+            val pool = Executors.newFixedThreadPool(activeLanes)
+            try {
+                val airfundFuture: Future<Map<String, AssetFetchOutcome>>? = if (hasAirfundWork) {
+                    pool.submit(Callable {
+                        airfundPlans.associate { it.asset.id to fetchAssetDaily(book, it, now, multi) }
+                    })
+                } else null
+                val isinFuture: Future<Map<String, AssetFetchOutcome>>? = if (hasIsinWork) {
+                    pool.submit(Callable {
+                        isinAssetPlans.associate { it.asset.id to fetchAssetDaily(book, it, now, multi) }
+                    })
+                } else null
+                val yahooFuture: Future<YahooLaneResult>? = if (hasYahooWork) {
+                    pool.submit(Callable {
+                        val yAssets = yahooAssetPlans.associate { it.asset.id to fetchAssetDaily(book, it, now, multi) }
+                        val yFx = fxPlans.associate { it.ccy to (it.reqFrom to yahoo.fxToUsd(it.ccy, it.reqFrom)) }
+                        val airfundOutcomes = airfundFuture?.let(::await) ?: emptyMap()
+                        val yProxies = fetchProxies(airfundOutcomes)
+                        YahooLaneResult(yAssets, yFx, yProxies)
+                    })
+                } else null
+
+                airfundFuture?.let { assetResults.putAll(await(it)) }
+                isinFuture?.let { assetResults.putAll(await(it)) }
+                yahooFuture?.let { res ->
+                    val y = await(res)
+                    assetResults.putAll(y.assets)
+                    fxResults.putAll(y.fx)
+                    proxyResults.putAll(y.proxies)
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        } else {
+            val airfundOutcomes = airfundPlans.associate { it.asset.id to fetchAssetDaily(book, it, now, multi) }
+            assetResults.putAll(airfundOutcomes)
+            for (p in yahooAssetPlans) assetResults[p.asset.id] = fetchAssetDaily(book, p, now, multi)
+            for (p in isinAssetPlans) assetResults[p.asset.id] = fetchAssetDaily(book, p, now, multi)
+            for (p in fxPlans) fxResults[p.ccy] = p.reqFrom to yahoo.fxToUsd(p.ccy, p.reqFrom)
+            proxyResults.putAll(fetchProxies(airfundOutcomes))
+        }
+
+        // Apply fetched asset results in exact deterministic book order so warnings, series,
+        // dividends and newly observed currencies match serial execution byte for byte.
+        val extraCurrencies = linkedSetOf<String>()
+        for (asset in book.assets.values) {
+            if (asset.kind != AssetKind.SECURITY) continue
+            if (asset.ticker == null && asset.isin == null) continue
+            // A series fetched for another instrument (the ticker, ISIN or currency was edited,
+            // maybe on another device) holds numbers that are not this asset's, possibly in another
+            // currency: drop them and fetch afresh (mirrors Go's refresh).
+            if (asset.id in invalidated) {
+                warnings += instrumentChangedWarning(asset)
+            }
+            when (val outcome = assetResults[asset.id]) {
+                null, AssetFetchOutcome.Ignored -> Unit
+                is AssetFetchOutcome.FailedRestatement -> warnings += outcome.warning
+                is AssetFetchOutcome.Updated -> {
+                    warnings += outcome.warnings
+                    prices[asset.id] = outcome.series
+                    if (outcome.dividends.isNotEmpty()) {
+                        // Upsert by ex-date (mirror Go's mergeDividends): an incremental fetch returns
+                        // only a recent window, so overwriting would drop historical dividends.
+                        val byDate = LinkedHashMap<LocalDate, DividendEvent>()
+                        for (d in dividends[asset.id].orEmpty()) byDate[d.exDate] = d
+                        for (d in outcome.dividends) byDate[d.exDate] = d
+                        dividends[asset.id] = byDate.values.sortedBy { it.exDate }
+                    }
+                    outcome.currency?.let {
+                        if (currencies.add(it)) extraCurrencies.add(it)
+                    }
+                }
+            }
+        }
+
+        // The nowcast proxies (mirrors Go `refreshProxies`, internal/market/refresh.go:645-693).
+        // Fetched once a day over a short lookback around the last published NAV and replaced whole
+        // (adjusted closes restate on distributions). Cached under a reserved key; raw open-to-close
+        // ratios for NavAnchor.OPEN funds stay in [proxyOpens] so skipped intraday refreshes keep
+        // their open anchor. Estimates themselves are still never stored.
+        for (fund in staleProxies) {
+            val (start, daily) = proxyResults[fund.proxy] ?: continue
+            if (daily == null) continue
             // Same contract: the proxy's declared currency is what the nowcast converts FROM.
             if (!Units.same(daily.currency, fund.proxyCcy)) continue
+            val key = Nowcast.proxyKey(fund.proxy)
             prices[key] = PriceSeries(fetchedAt = now, histFrom = start).merge(daily.closes)
+            val group = proxiesBySymbol.getValue(fund.proxy)
             val needsOpen = group.any { (_, f) -> f.navAnchor == NavAnchor.OPEN }
             if (needsOpen && daily.openFactors.isNotEmpty()) {
                 proxyOpens[fund.proxy] = PriceSeries(fetchedAt = now, histFrom = start).merge(daily.openFactors)
@@ -296,16 +397,16 @@ object Quotes {
             }
         }
 
-        // The rate is needed AT THE DATE the record carries, not today: a historical deposit is
-        // crossed at the rate of its own day. The FX floor therefore reaches a week before the
-        // oldest record of the book, whatever window the caller asked for (Go D43).
-        val fxFloor = fxHistoryFloor(book, baseFloor)
         for (ccy in currencies) {
             if (ccy == "USD") continue
             val cachedFx = fx[ccy]
             if (isFreshDaily(cachedFx, fxFloor, now)) continue
-            val reqFrom = fxFetchFrom(book, cachedFx, baseFloor)
-            val series = yahoo.fxToUsd(ccy, reqFrom) ?: continue
+            val (reqFrom, series) = fxResults[ccy] ?: run {
+                if (ccy !in extraCurrencies) continue
+                val fromExtra = fxFetchFrom(book, cachedFx, baseFloor)
+                fromExtra to yahoo.fxToUsd(ccy, fromExtra)
+            }
+            if (series == null) continue
             val newHistFrom = earlierOf(cachedFx?.histFrom, reqFrom)
             fx[ccy] = (cachedFx ?: PriceSeries())
                 .merge(series.points)
@@ -373,6 +474,98 @@ object Quotes {
         }
 
         return Refresh(MarketData(prices, fx, dividends, proxyOpens), offHours, warnings)
+    }
+
+    private data class AssetFetchPlan(
+        val asset: Asset,
+        val key: String,
+        val floor: LocalDate,
+        val cached: PriceSeries?,
+        val reqFrom: LocalDate,
+    )
+
+    private data class FxFetchPlan(
+        val ccy: String,
+        val cached: PriceSeries?,
+        val reqFrom: LocalDate,
+    )
+
+    private data class YahooLaneResult(
+        val assets: Map<String, AssetFetchOutcome>,
+        val fx: Map<String, Pair<LocalDate, PriceSeries?>>,
+        val proxies: Map<String, Pair<LocalDate, DailyData?>>,
+    )
+
+    private sealed interface AssetFetchOutcome {
+        data object Ignored : AssetFetchOutcome
+        data class FailedRestatement(val warning: String) : AssetFetchOutcome
+        data class Updated(
+            val series: PriceSeries,
+            val dividends: List<DividendEvent>,
+            val currency: String?,
+            val warnings: List<String>,
+        ) : AssetFetchOutcome
+    }
+
+    private fun fetchAssetDaily(
+        book: Book,
+        plan: AssetFetchPlan,
+        now: LocalDate,
+        multi: MultiSource,
+    ): AssetFetchOutcome {
+        val asset = plan.asset
+        var cached = plan.cached
+        var reqFrom = plan.reqFrom
+        var daily = multi.daily(Ref(asset.ticker, asset.isin), reqFrom) ?: return AssetFetchOutcome.Ignored
+        // The declared currency is the contract here exactly as it is on the spot pass below: a
+        // series served in another currency (an FT twin listing) would be merged into a series
+        // the valuation reads as the declared one, and persisted. Skipping leaves `fetchedAt`
+        // unstamped, so a later run tries again (mirrors Go).
+        //
+        // The comparison goes through [Units.same], never a bare `!=`: a venue SUB-UNIT is the
+        // same money as its currency (the provider has already rescaled the numbers), and a
+        // London line answering "GBp" for a GBP holding is a match, not a mismatch. Reading it
+        // as one is what used to leave such a holding at its cost basis for ever.
+        if (!Units.same(daily.currency, asset.ccy)) return AssetFetchOutcome.Ignored
+        // A source that RESTATES its history - a share split, a currency redenomination, a
+        // class merge - answers the overlap day with a different close. The fetch above is
+        // incremental (it starts at the point before the last cached one), so merging such an
+        // answer would leave the old scale in front of the new one: a permanent cliff the
+        // valuation, the chart and the TWR all read as a session that never happened (after a
+        // 4:1 split, -75%). Rebuild the whole series from the source instead (Go D40).
+        val assetWarnings = mutableListOf<String>()
+        val restatement = restated(cached, daily.closes)
+        if (restatement != null) {
+            val label = asset.ticker ?: asset.isin ?: asset.name
+            val full = multi.daily(Ref(asset.ticker, asset.isin), plan.floor)
+            if (full == null || !Units.same(full.currency, asset.ccy)) {
+                return AssetFetchOutcome.FailedRestatement(
+                    "$label: the source restated its history (split or redenomination) " +
+                        "and the deep re-fetch failed: quotes ignored",
+                )
+            }
+            // Name the event when it looks like a split, and say which quantities the ledger
+            // owes: the series is now split-adjusted over its whole history and the ledger is
+            // not, so the position reads at 1/N of reality until a record fixes it (Go D47).
+            // The advice comes FIRST, since the holder is shown one message.
+            splitAdvice(book, asset.id, label, restatement)?.let { assetWarnings += it }
+            assetWarnings += "$label: history restated by the source on ${restatement.on} " +
+                "(split or redenomination) - series rebuilt from ${plan.floor}; check the ledger quantities"
+            cached = null
+            reqFrom = plan.floor
+            daily = full
+        }
+        val newHistFrom = earlierOf(cached?.histFrom, reqFrom)
+        val merged = (cached ?: PriceSeries())
+            .merge(daily.closes)
+            .copy(fetchedAt = now, histFrom = newHistFrom, quote = plan.key)
+        return AssetFetchOutcome.Updated(merged, daily.dividends, daily.currency, assetWarnings)
+    }
+
+    private fun <T> await(future: Future<T>): T = try {
+        future.get()
+    } catch (e: ExecutionException) {
+        throw e.cause ?: e
     }
 
     /**

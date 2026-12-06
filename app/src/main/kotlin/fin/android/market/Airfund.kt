@@ -115,6 +115,8 @@ class Airfund(
 
     override val name: String = "airfund"
 
+    override fun accepts(ref: Ref): Boolean = AirfundFunds.byTicker(ref.symbol) != null
+
     override fun daily(ref: Ref, from: LocalDate): DailyData? {
         val fund = AirfundFunds.byTicker(ref.symbol) ?: return null // not covered: next provider
         val points = mergeNavs(EmbeddedNavs.of(fund.ticker), fetchNavs(fund).orEmpty())

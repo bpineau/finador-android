@@ -63,6 +63,8 @@ data class DailyData(
  * null rather than throwing.
  */
 interface Provider {
+    /** Fast, side-effect-free pre-check: false when this provider never covers [ref]. */
+    fun accepts(ref: Ref): Boolean = true
     fun daily(ref: Ref, from: LocalDate): DailyData?
     val name: String
 }

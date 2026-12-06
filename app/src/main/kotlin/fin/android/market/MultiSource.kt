@@ -20,7 +20,10 @@ class MultiSource(private val providers: List<Provider>) {
      */
     fun daily(ref: Ref, from: LocalDate): DailyData? {
         for (p in providers) {
-            val d = p.daily(ref, from)
+            if (!p.accepts(ref)) continue
+            // Serialize calls per provider instance so cross-host parallelism never sends
+            // concurrent requests to the same host (including on fallback) and keeps test fakes safe.
+            val d = synchronized(p) { p.daily(ref, from) }
             if (d != null && d.closes.isNotEmpty()) return Units.normalize(d)
         }
         return null

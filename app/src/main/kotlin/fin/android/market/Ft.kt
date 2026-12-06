@@ -25,6 +25,8 @@ class Ft(
 
     override val name: String = "ft"
 
+    override fun accepts(ref: Ref): Boolean = !ref.isin.isNullOrEmpty() || !ref.symbol.isNullOrEmpty()
+
     private data class Resolution(val xid: String, val name: String, val currency: String)
 
     override fun daily(ref: Ref, from: LocalDate): DailyData? {

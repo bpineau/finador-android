@@ -45,6 +45,8 @@ class Morningstar(
 
     override val name: String = "morningstar"
 
+    override fun accepts(ref: Ref): Boolean = !ref.isin.isNullOrEmpty()
+
     override fun daily(ref: Ref, from: LocalDate): DailyData? {
         val isin = ref.isin?.takeIf { it.isNotEmpty() } ?: return null
         val hit = search(isin) ?: return null

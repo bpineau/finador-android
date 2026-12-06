@@ -29,6 +29,8 @@ class Yahoo(
 
     override val name: String = "yahoo"
 
+    override fun accepts(ref: Ref): Boolean = !ref.symbol.isNullOrEmpty()
+
     /** Yahoo's quote-API credentials, kept for the life of this provider. */
     private data class Auth(val cookie: String, val crumb: String)
 

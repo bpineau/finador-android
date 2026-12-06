@@ -12,6 +12,7 @@ import fin.android.domain.PriceSeries
 import fin.android.domain.TaxRule
 import fin.android.domain.Tx
 import fin.android.domain.TxKind
+import fin.android.domain.quoteKey
 import fin.android.net.FakeHttpServer
 import fin.android.net.FakeHttpServer.Dispatcher
 import org.junit.After
@@ -925,7 +926,9 @@ class QuotesTest {
             ddogBook, MarketData(), from = d("2026-01-01"), now = now,
             multi = MultiSource(listOf(provider)), yahoo = y,
         )
-        assertEquals(listOf("AA", "ERES_DATADOG", "DDOG"), provider.seen)
+        assertEquals(3, provider.seen.size)
+        assertEquals(setOf("AA", "ERES_DATADOG", "DDOG"), provider.seen.toSet())
+        assertTrue("proxy DDOG must follow its FCPE", provider.seen.indexOf("ERES_DATADOG") < provider.seen.indexOf("DDOG"))
         while (server.takeRequest(1, java.util.concurrent.TimeUnit.MILLISECONDS) != null) {}
         provider.seen.clear()
 
@@ -1085,6 +1088,166 @@ class QuotesTest {
         )
         assertEquals(listOf(80.0), out.prices["aa"]!!.points.map { it.close })
         assertNull("spot must not stamp fetchedAt so daily still runs on next refresh", out.prices["aa"]!!.fetchedAt)
+    }
+
+    @Test fun parallelCrossHostRefreshMatchesSerialByteForByte() {
+        val now = d("2026-06-03")
+        val floor = d("2026-05-01")
+        val multiBook = Book(
+            accounts = mapOf("cto" to Account("cto", "CTO Meridia", "EUR", TaxRule.None)),
+            assets = linkedMapOf(
+                "fcpe" to Asset("fcpe", AssetKind.SECURITY, "FCPE World", ticker = "ERESMONDEM", ccy = "EUR"),
+                "isin" to Asset("isin", AssetKind.SECURITY, "ISIN Fund", ticker = null, isin = "LU0171310443", ccy = "EUR"),
+                "us" to Asset("us", AssetKind.SECURITY, "US Line", ticker = "AA", ccy = "USD"),
+                "eu" to Asset("eu", AssetKind.SECURITY, "EU Line", ticker = "BB", ccy = "EUR"),
+                "uk" to Asset("uk", AssetKind.SECURITY, "UK Line", ticker = "CC", ccy = "GBP"),
+            ),
+            txs = mapOf(
+                "t1" to Tx("t1", d("2026-05-10"), "cto", "us", TxKind.buy, BigDecimal("5"), Money(BigDecimal("500"), "USD")),
+            ),
+        )
+        val existing = MarketData(
+            prices = linkedMapOf(
+                "us" to PriceSeries(
+                    listOf(PricePoint(d("2026-05-18"), 200.0), PricePoint(d("2026-05-19"), 204.0)),
+                    fetchedAt = d("2026-05-19"),
+                    histFrom = floor,
+                    quote = multiBook.assets.getValue("us").quoteKey(),
+                ),
+                "eu" to PriceSeries(
+                    listOf(PricePoint(d("2026-05-19"), 50.0)),
+                    fetchedAt = d("2026-05-19"),
+                    histFrom = floor,
+                    quote = "OLD|EUR", // triggers instrument-changed warning
+                ),
+            ),
+        )
+        val airfundProvider = object : Provider {
+            override val name = "airfund"
+            override fun daily(ref: Ref, from: LocalDate): DailyData? = when (ref.symbol) {
+                "ERESMONDEM" -> DailyData("EUR", listOf(PricePoint(d("2026-06-01"), 70.0)))
+                else -> null
+            }
+        }
+        val yahooProvider = object : Provider {
+            override val name = "yahoo"
+            override fun daily(ref: Ref, from: LocalDate): DailyData? = when (ref.symbol) {
+                "AA" -> DailyData(
+                    "USD",
+                    listOf(PricePoint(d("2026-05-18"), 100.0), PricePoint(d("2026-05-19"), 102.0), PricePoint(d("2026-06-02"), 105.0))
+                        .filter { !it.date.isBefore(from) },
+                    dividends = listOf(DividendEvent(d("2026-05-25"), 1.25)),
+                )
+                "BB" -> DailyData("EUR", listOf(PricePoint(d("2026-06-02"), 55.0)))
+                "CC" -> DailyData("GBP", listOf(PricePoint(d("2026-06-02"), 12.0)))
+                "URTH" -> DailyData("USD", listOf(PricePoint(d("2026-06-01"), 150.0), PricePoint(d("2026-06-02"), 153.0)))
+                else -> null
+            }
+        }
+        val ftProvider = object : Provider {
+            override val name = "ft"
+            override fun daily(ref: Ref, from: LocalDate): DailyData? = when (ref.isin) {
+                "LU0171310443" -> DailyData("EUR", listOf(PricePoint(d("2026-06-02"), 115.0)))
+                else -> null
+            }
+        }
+        quoteBody = """{"quoteResponse":{"result":[
+          {"symbol":"AA","currency":"USD","regularMarketPrice":106.0,"regularMarketTime":1780507800,
+           "postMarketPrice":107.5,"postMarketTime":1780511400},
+          {"symbol":"URTH","currency":"USD","regularMarketPrice":155.0,"regularMarketTime":1780507800}]}}"""
+
+        val multi = MultiSource(listOf(airfundProvider, yahooProvider, ftProvider))
+        val serial = Quotes.refreshDetailed(
+            multiBook, existing, from = floor, now = now, referenceCcy = "EUR",
+            multi = multi, yahoo = yahoo(), extendedHours = true, parallel = false,
+        )
+        val parallel = Quotes.refreshDetailed(
+            multiBook, existing, from = floor, now = now, referenceCcy = "EUR",
+            multi = multi, yahoo = yahoo(), extendedHours = true, parallel = true,
+        )
+
+        assertEquals(serial.warnings, parallel.warnings)
+        assertEquals(serial.offHours, parallel.offHours)
+        assertEquals(serial.market, parallel.market)
+        assertEquals(serial.market.prices.keys.toList(), parallel.market.prices.keys.toList())
+        assertEquals(serial.market.fx.keys.toList(), parallel.market.fx.keys.toList())
+        assertEquals(serial.market.dividends.keys.toList(), parallel.market.dividends.keys.toList())
+        assertEquals(serial.market.proxyOpens.keys.toList(), parallel.market.proxyOpens.keys.toList())
+        assertTrue("expected split + instrument warnings", serial.warnings.size >= 3)
+    }
+
+    @Test fun crossHostLanesOverlapWhileEachHostStaysStrictlySerial() {
+        val barrier = java.util.concurrent.CyclicBarrier(3)
+        fun tracked(
+            providerName: String,
+            acceptRef: (Ref) -> Boolean,
+            tripBarrierOnFirst: Boolean,
+            handle: (Ref) -> DailyData?,
+        ): Pair<Provider, java.util.concurrent.atomic.AtomicInteger> {
+            val active = java.util.concurrent.atomic.AtomicInteger(0)
+            val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+            val tripped = java.util.concurrent.atomic.AtomicBoolean(false)
+            val p = object : Provider {
+                override val name = providerName
+                override fun accepts(ref: Ref): Boolean = acceptRef(ref)
+                override fun daily(ref: Ref, from: LocalDate): DailyData? {
+                    val nowActive = active.incrementAndGet()
+                    maxActive.accumulateAndGet(nowActive, ::maxOf)
+                    try {
+                        val result = handle(ref)
+                        if (result != null) {
+                            if (tripBarrierOnFirst && tripped.compareAndSet(false, true)) {
+                                barrier.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                            } else {
+                                Thread.sleep(15)
+                            }
+                        }
+                        return result
+                    } finally {
+                        active.decrementAndGet()
+                    }
+                }
+            }
+            return p to maxActive
+        }
+
+        val (airfund, maxAirfund) = tracked("airfund", { AirfundFunds.byTicker(it.symbol) != null }, true) { ref ->
+            if (ref.symbol == "ERESMONDEM") DailyData("EUR", listOf(PricePoint(d("2026-06-01"), 70.0))) else null
+        }
+        val (yahooP, maxYahoo) = tracked("yahoo", { !it.symbol.isNullOrEmpty() }, true) { ref ->
+            when (ref.symbol) {
+                "AA", "BB" -> DailyData("EUR", listOf(PricePoint(d("2026-06-02"), 100.0)))
+                "URTH" -> DailyData("USD", listOf(PricePoint(d("2026-06-01"), 150.0), PricePoint(d("2026-06-02"), 153.0)))
+                else -> null // "FALLBACK" falls through to FT while FT lane is also active
+            }
+        }
+        val (ft, maxFt) = tracked("ft", { !it.isin.isNullOrEmpty() }, true) { ref ->
+            when (ref.isin) {
+                "LU0171310443", "LU0256839274", "LU9999999999" ->
+                    DailyData("EUR", listOf(PricePoint(d("2026-06-02"), 115.0)))
+                else -> null
+            }
+        }
+
+        val multiBook = Book(
+            accounts = mapOf("cto" to Account("cto", "CTO Meridia", "EUR", TaxRule.None)),
+            assets = linkedMapOf(
+                "fcpe" to Asset("fcpe", AssetKind.SECURITY, "FCPE", ticker = "ERESMONDEM", ccy = "EUR"),
+                "y1" to Asset("y1", AssetKind.SECURITY, "Y1", ticker = "AA", ccy = "EUR"),
+                "y2" to Asset("y2", AssetKind.SECURITY, "Y2", ticker = "BB", ccy = "EUR"),
+                "fb" to Asset("fb", AssetKind.SECURITY, "Fallback", ticker = "FALLBACK", isin = "LU9999999999", ccy = "EUR"),
+                "f1" to Asset("f1", AssetKind.SECURITY, "F1", ticker = null, isin = "LU0171310443", ccy = "EUR"),
+                "f2" to Asset("f2", AssetKind.SECURITY, "F2", ticker = null, isin = "LU0256839274", ccy = "EUR"),
+            ),
+        )
+        val out = Quotes.refresh(
+            multiBook, MarketData(), from = d("2026-05-01"), now = d("2026-06-03"),
+            referenceCcy = "EUR", multi = MultiSource(listOf(airfund, yahooP, ft)), yahoo = yahoo(),
+        )
+        assertEquals(1, maxAirfund.get())
+        assertEquals(1, maxYahoo.get())
+        assertEquals(1, maxFt.get())
+        assertEquals(7, out.prices.size) // 6 assets + 1 proxy
     }
 
 }
