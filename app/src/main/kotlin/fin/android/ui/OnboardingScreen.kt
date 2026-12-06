@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -41,8 +41,10 @@ fun OnboardingScreen(vm: AppViewModel) {
     var repo by remember { mutableStateOf("") }
     var path by remember { mutableStateOf("portfolio.fin") }
     var branch by remember { mutableStateOf("master") }
-    val token = rememberTextFieldState()
-    val pass = rememberTextFieldState()
+    // Plain remember, never rememberSaveable (which rememberTextFieldState uses): the token and the
+    // passphrase must not reach the saved-instance-state Bundle the system keeps for the activity.
+    val token = remember { TextFieldState() }
+    val pass = remember { TextFieldState() }
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.onboardError.collectAsStateWithLifecycle()
 

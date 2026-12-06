@@ -27,9 +27,11 @@ The application adds no HTTP library, dependency-injection framework, database o
 
 `gradle/libs.versions.toml` pins every direct dependency. The wrapper pins its distribution URL and
 SHA-256. No dynamic versions, ranges or snapshots are permitted. Gradle 9.9.3 and AGP 9.5.3 meet
-AGP's Gradle 9.6 minimum and API 37.2 support. JDK 21 is the compilation/test toolchain; bytecode stays
-Java 17 for D8. A language-version pin does not pin the JDK vendor/patch or independently select
-the Gradle daemon runtime. Make, setup and doctor share host JDK/SDK discovery.
+AGP's Gradle 9.6 minimum and API 37.2 support. compileSdk is the minor level 37.2 because Compose
+Foundation 1.13 (BOM 2026.12.00) declares a minimum compileSdk of 37.1 in its AAR metadata;
+targetSdk stays 37. JDK 21 is the compilation/test toolchain; bytecode stays Java 17 for D8. A
+language-version pin does not pin the JDK vendor/patch or independently select the Gradle daemon
+runtime. Make, setup and doctor share host JDK/SDK discovery.
 
 Sources: [AGP compatibility](https://developer.android.com/build/releases/agp-9-5-0-release-notes),
 [Gradle release](https://docs.gradle.org/9.9.3/release-notes.html),
@@ -210,20 +212,18 @@ crypto or adopting biometric beta APIs while a stable system-credential fallback
 
 ## 12. Experimental APIs
 
-There are currently zero experimental opt-ins in the codebase (no function-scoped Material3 opt-ins,
-no compiler-wide opt-ins and no experimental coroutine APIs). Compose BOM 2026.12.00 (Material3
-1.5.0) graduated TopAppBar and exposed dropdowns to stable APIs, removing all nine previous
-ExperimentalMaterial3Api call sites. Re-check on future Material3 updates before adding any new
-opt-in, and document a stable fallback first.
+The code has no experimental opt-in: no function-scoped or compiler-wide opt-in, no experimental
+coroutine API. TopAppBar and the exposed dropdowns are stable Material3 APIs. A new opt-in needs
+its stable fallback written here first; source errors at a deliberate bump remain visible gates.
 
 ## 13. Environment and dependency verification
 
 scripts/environment.sh shares JDK/SDK discovery across make, setup and doctor. Explicit overrides
 win, local.properties supplies the SDK when present, and Java discovery selects a full JDK of
 the required major version through macOS metadata or java on PATH. Doctor and setup check for
-android.jar in the platform requested by compileSdk (including minor API levels). Doctor installs nothing. Setup installs
-missing macOS prerequisites or explains the Linux package-manager prerequisites, then equips the
-SDK. It never creates a signing key.
+android.jar in the platform requested by compileSdk, a minor level (37.2) included. Doctor
+installs nothing. Setup installs missing macOS prerequisites or explains the Linux package-manager
+prerequisites, then equips the SDK. It never creates a signing key.
 
 Emulator setup checks the requested flavor and host ABI, with modern/legacy package spellings.
 Startup selects the named AVD, reuses it if running, and bounds boot waiting. Failure prints its
