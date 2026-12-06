@@ -218,6 +218,7 @@ Inside `market/`, the pieces that are not obvious:
 | `Units` | the venue SUB-UNITS (`GBp`/`GBX` pence, `ZAc`, `ILA`, `USX`) a provider reports where a currency is expected; removed where the numbers enter the app, folded by `Units.same` in every currency comparison |
 | `VenueDay` | which calendar day a bar or print belongs to, read in the venue's own zone (`exchangeTimezoneName`), forward only; a currency cross's bar on the session whose close it holds (`crossDateOf`) |
 | `FxRates` | display-only read-back of the rates a valuation crossed at (`AppState.Ready.fxRates`, a caption under the total) |
+| `Quotes` + `MultiSource` | daily fetches in `Quotes.refreshDetailed` run in one lane per host (Airfund, Yahoo tickers/FX/proxies, ISIN via FT/Morningstar), strictly serial within each host; `MultiSource.daily` guards each provider with `synchronized(p)` after `p.accepts(ref)`. Never add concurrency toward a single host (anti-bot), and any new `Provider` must declare `accepts(ref)` accurately so unrelated lanes do not contend on its lock |
 
 `valuation/` detail worth knowing: `priceOverrides` (an off-hours print) reaches `Valuator.value`,
 `Gains.report` and `Gains.assetDetail` so that a valuation and every figure shown with it stand on
