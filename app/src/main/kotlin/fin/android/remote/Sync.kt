@@ -32,6 +32,13 @@ data class SyncState(
 data class SyncOutcome(val pushed: Boolean, val dirty: Boolean, val message: String)
 
 /**
+ * Outcome paired with the already-opened [Ledger] matching the working copy when [Sync] opened,
+ * mutated, merged, or installed one. Null only when the working copy was untouched (for example an
+ * offline or auth-rejected [Sync.sync] fetch, or when no local or remote ledger exists).
+ */
+internal data class SyncResult(val outcome: SyncOutcome, val ledger: Ledger?)
+
+/**
  * Reconciles a local working copy of the ledger with a [Backend]. Reads pull when stale; writes
  * pull-before / push-after with conflict→merge; offline writes succeed locally (dirty) and push on
  * the next online access. Blocking - call on a background dispatcher.
@@ -122,9 +129,13 @@ class Sync(
     /** Verify the remote bytes before replacing either the working copy or its last good backup. */
     private fun installFetched(f: Fetched, passphrase: String, st: SyncState): Ledger {
         val opened = Ledger.open(f.data, passphrase)
-        writeCopy(f.data)
+        val synced = digest(f.data)
+        val current = if (workingCopy.exists()) runCatching { digest(workingCopy.readBytes()) }.getOrNull() else null
+        if (current != synced) {
+            writeCopy(f.data)
+        }
         saveState(st.copy(sha = f.version, lastPull = now().toString(), dirty = false,
-            synced = digest(f.data), authError = null))
+            synced = synced, authError = null))
         return opened
     }
 
@@ -134,22 +145,29 @@ class Sync(
 
     /**
      * Applies [fn] to the current ledger and pushes. On a remote conflict, re-fetches and merges
-     * (bounded retries). Offline → the change is kept locally (dirty) and pushed later.
+     * (bounded retries). Offline -> the change is kept locally (dirty) and pushed later.
      */
     fun mutate(
         passphrase: String,
         message: String,
         resolve: (Conflict) -> Int = { 0 },
         fn: (Ledger) -> Ledger,
-    ): SyncOutcome {
-        recoverLoneBackup(passphrase)
+    ): SyncOutcome = mutateOpening(passphrase, message, resolve, fn).outcome
+
+    internal fun mutateOpening(
+        passphrase: String,
+        message: String,
+        resolve: (Conflict) -> Int = { 0 },
+        fn: (Ledger) -> Ledger,
+    ): SyncResult {
+        val recovered = recoverLoneBackup(passphrase)
         var st = state()
         val current = try {
             val f = backend.fetch()
             val remote = Ledger.open(f.data, passphrase)
             st = st.copy(sha = f.version, lastPull = now().toString(), authError = null)
             if (st.dirty && workingCopy.exists()) {
-                Ledger.open(workingCopy.readBytes(), passphrase).merge(remote, resolve)
+                (recovered ?: Ledger.open(workingCopy.readBytes(), passphrase)).merge(remote, resolve)
             } else remote
         } catch (_: RemoteError.Missing) {
             st = st.copy(sha = null)
@@ -160,7 +178,7 @@ class Sync(
             st = st.copy(authError = e.message)
             null
         }
-        val local = fn(current ?: Ledger.open(workingCopy.readBytes(), passphrase))
+        val local = fn(current ?: recovered ?: Ledger.open(workingCopy.readBytes(), passphrase))
         val bytes = local.toBytes()
         st = st.copy(dirty = true)
         saveState(st)
@@ -172,15 +190,15 @@ class Sync(
     private fun pushSaved(
         saved: Ledger, savedBytes: ByteArray, savedState: SyncState, passphrase: String,
         message: String, resolve: (Conflict) -> Int,
-    ): SyncOutcome {
+    ): SyncResult {
         var st = savedState
         var local = saved
         var bytes = savedBytes
         /** The change is written locally but could not reach the remote: keep it dirty.
          *  [authError] records a token rejection; an offline failure preserves any existing one. */
-        fun keptLocally(message: String, authError: String? = st.authError): SyncOutcome {
+        fun keptLocally(message: String, authError: String? = st.authError): SyncResult {
             saveState(st.copy(dirty = true, authError = authError))
-            return SyncOutcome(pushed = false, dirty = true, message = message)
+            return SyncResult(SyncOutcome(pushed = false, dirty = true, message = message), local)
         }
 
         repeat(MAX_PUSH_TRIES) {
@@ -188,7 +206,7 @@ class Sync(
                 val newSha = backend.push(bytes, st.sha, message)
                 saveState(st.copy(sha = newSha, lastPull = now().toString(), dirty = false,
                     synced = digest(bytes), authError = null))
-                return SyncOutcome(pushed = true, dirty = false, message = "synced")
+                return SyncResult(SyncOutcome(pushed = true, dirty = false, message = "synced"), local)
             } catch (e: RemoteError.Conflict) {
                 // Going offline (or losing auth) mid-reconcile must still honor the dirty guarantee.
                 val remote = try {
@@ -220,31 +238,37 @@ class Sync(
     }
 
     /** Force pull (and push if there are unpushed local changes). */
-    fun sync(passphrase: String, resolve: (Conflict) -> Int = { 0 }): SyncOutcome {
-        recoverLoneBackup(passphrase)
+    fun sync(passphrase: String, resolve: (Conflict) -> Int = { 0 }): SyncOutcome =
+        syncOpening(passphrase, resolve).outcome
+
+    internal fun syncOpening(passphrase: String, resolve: (Conflict) -> Int = { 0 }): SyncResult {
+        val recovered = recoverLoneBackup(passphrase)
         var st = state()
         val fetched = try {
             backend.fetch()
         } catch (e: RemoteError.Missing) {
             null
         } catch (e: RemoteError.Offline) {
-            return SyncOutcome(pushed = false, dirty = st.dirty, message = "offline")
+            return SyncResult(SyncOutcome(pushed = false, dirty = st.dirty, message = "offline"), recovered)
         } catch (e: RemoteError.Auth) {
             saveState(st.copy(authError = e.message))
-            return SyncOutcome(pushed = false, dirty = st.dirty, message = "GitHub token rejected - re-login")
+            return SyncResult(
+                SyncOutcome(pushed = false, dirty = st.dirty, message = "GitHub token rejected - re-login"),
+                recovered,
+            )
         }
         st = st.copy(authError = null) // the fetch went through: auth is healthy again
 
         if (fetched != null && (!st.dirty || !workingCopy.exists())) {
-            installFetched(fetched, passphrase, st)
-            return SyncOutcome(pushed = false, dirty = false, message = "up to date")
+            val opened = installFetched(fetched, passphrase, st)
+            return SyncResult(SyncOutcome(pushed = false, dirty = false, message = "up to date"), opened)
         }
         if (!hasLocalCopy() && fetched == null) {
-            return SyncOutcome(pushed = false, dirty = st.dirty, message = "no ledger to sync")
+            return SyncResult(SyncOutcome(pushed = false, dirty = st.dirty, message = "no ledger to sync"), null)
         }
 
         val localBytes = workingCopy.readBytes()
-        var local = Ledger.open(localBytes, passphrase)
+        var local = recovered ?: Ledger.open(localBytes, passphrase)
         var bytes = localBytes
         st = st.copy(dirty = true, sha = fetched?.version)
         if (fetched != null) {

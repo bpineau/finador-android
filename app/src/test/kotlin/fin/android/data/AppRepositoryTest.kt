@@ -589,4 +589,169 @@ class AppRepositoryTest {
             assertEquals(650.0, (repo.state.value as AppState.Ready).valuation.gross, 0.0)
         } finally { server.shutdown(); dir.deleteRecursively() }
     }
+
+    @Test fun returnedLedgerMatchesWorkingCopyInBothWithSyncLockedAndRefreshAllLocked() = runBlocking {
+        val dir = Files.createTempDirectory("repository-ledger-equiv").toFile()
+        val server = FakeHttpServer().apply {
+            dispatcher = object : FakeHttpServer.Dispatcher {
+                override fun dispatch(request: FakeHttpServer.FakeRequest) =
+                    FakeHttpServer.FakeResponse().setResponseCode(404)
+            }
+            start()
+        }
+        try {
+            var remoteData = ledger().toBytes()
+            var remoteVersion = 1
+            var offline = false
+            var auth = false
+            var beforePush: (() -> Unit)? = null
+            val remote = object : Backend {
+                override fun fetch(): Fetched {
+                    if (offline) throw RemoteError.Offline("offline")
+                    if (auth) throw RemoteError.Auth("token rejected")
+                    return Fetched(remoteData, remoteVersion.toString())
+                }
+                override fun push(data: ByteArray, base: Version?, message: String): Version {
+                    beforePush?.invoke()
+                    if (offline) throw RemoteError.Offline("offline")
+                    if (auth) throw RemoteError.Auth("token rejected")
+                    if (base != remoteVersion.toString()) throw RemoteError.Conflict()
+                    remoteData = data
+                    remoteVersion++
+                    return remoteVersion.toString()
+                }
+                override fun checkAccess() {}
+                override fun describe() = "synthetic"
+            }
+            val provider = object : Provider {
+                override val name = "synthetic"
+                override fun daily(ref: Ref, from: LocalDate): DailyData = DailyData("USD", listOf(PricePoint(day, 50.0)))
+            }
+            val container = AppContainer(dir, File(dir, "cache"), InMemorySecretStore()) { _, _ -> remote }
+            val repo = AppRepository(
+                container, clock,
+                Yahoo(server.url("/").trimEnd('/'), server.url("/cookie")), MultiSource(listOf(provider)),
+            )
+            val wc = container.workingCopy(cfg)
+            fun assertMatchesDisk(label: String) {
+                val active = repo.currentLedger()
+                assertNotNull(label, active)
+                val reopened = Ledger.open(wc.readBytes(), pass)
+                assertEquals(label, reopened.book, active!!.book)
+                assertArrayEquals(label, reopened.fileId, active.fileId)
+                assertArrayEquals(label, reopened.cacheKey, active.cacheKey)
+            }
+
+            assertTrue(repo.onboard("synthetic-owner", "ledger-store", "portfolio.fin", "master", "token", pass).isSuccess)
+            assertMatchesDisk("after onboard")
+
+            // withSyncLocked: mutate online
+            assertTrue(repo.addTransaction(day, "account", null, TxKind.deposit, BigDecimal.ZERO,
+                BigDecimal("10"), "USD", null).isSuccess)
+            assertMatchesDisk("withSyncLocked mutate online")
+
+            // withSyncLocked: mutate offline (dirty)
+            offline = true
+            assertTrue(repo.addTransaction(day, "account", null, TxKind.deposit, BigDecimal.ZERO,
+                BigDecimal("20"), "USD", null).isSuccess)
+            assertMatchesDisk("withSyncLocked mutate offline")
+
+            // refreshAllLocked: offline
+            assertEquals("offline", repo.refreshAll())
+            assertMatchesDisk("refreshAllLocked offline")
+
+            // refreshAllLocked: auth error
+            offline = false
+            auth = true
+            assertTrue(repo.refreshAll()!!.contains("rejected"))
+            assertMatchesDisk("refreshAllLocked auth")
+
+            // withSyncLocked: syncNow auth error
+            assertTrue(repo.syncNow().isSuccess)
+            assertMatchesDisk("withSyncLocked syncNow auth")
+
+            // refreshAllLocked: dirty + merge + push
+            auth = false
+            remoteData = Ledger.open(remoteData, pass)
+                .addTransaction(day, "account", null, TxKind.deposit, BigDecimal.ZERO, Money(BigDecimal("30"), "USD"))
+                .toBytes()
+            remoteVersion++
+            assertEquals("synced", repo.refreshAll())
+            assertEquals(4, repo.currentBook()!!.txs.size)
+            assertMatchesDisk("refreshAllLocked dirty+merge")
+
+            // refreshAllLocked: clean fetch
+            remoteData = Ledger.open(remoteData, pass)
+                .addTransaction(day, "account", null, TxKind.deposit, BigDecimal.ZERO, Money(BigDecimal("40"), "USD"))
+                .toBytes()
+            remoteVersion++
+            assertEquals("up to date", repo.refreshAll())
+            assertEquals(5, repo.currentBook()!!.txs.size)
+            assertMatchesDisk("refreshAllLocked clean fetch")
+
+            // withSyncLocked: conflict + merge on mutate
+            beforePush = {
+                remoteData = Ledger.open(remoteData, pass)
+                    .addTransaction(day, "account", null, TxKind.deposit, BigDecimal.ZERO, Money(BigDecimal("50"), "USD"))
+                    .toBytes()
+                remoteVersion++
+                beforePush = null
+            }
+            assertTrue(repo.addTransaction(day, "account", null, TxKind.deposit, BigDecimal.ZERO,
+                BigDecimal("60"), "USD", null).isSuccess)
+            assertEquals(7, repo.currentBook()!!.txs.size)
+            assertMatchesDisk("withSyncLocked conflict+merge")
+
+            // withSyncLocked: clean fetch via syncNow
+            remoteData = Ledger.open(remoteData, pass)
+                .addTransaction(day, "account", null, TxKind.deposit, BigDecimal.ZERO, Money(BigDecimal("70"), "USD"))
+                .toBytes()
+            remoteVersion++
+            assertTrue(repo.syncNow().isSuccess)
+            assertEquals(8, repo.currentBook()!!.txs.size)
+            assertMatchesDisk("withSyncLocked clean fetch")
+        } finally { server.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun cacheWriteFailureInRefreshQuotesStillReturnsWarningsAndClearsRequoted() = runBlocking {
+        val dir = Files.createTempDirectory("repository-refresh-cache-fail").toFile()
+        val server = FakeHttpServer().apply {
+            dispatcher = object : FakeHttpServer.Dispatcher {
+                override fun dispatch(request: FakeHttpServer.FakeRequest) =
+                    FakeHttpServer.FakeResponse().setResponseCode(404)
+            }
+            start()
+        }
+        try {
+            val initial = ledger()
+            val provider = object : Provider {
+                override val name = "synthetic"
+                override fun daily(ref: Ref, from: LocalDate): DailyData = DailyData("USD", listOf(PricePoint(day, 60.0)))
+            }
+            val container = AppContainer(dir, File(dir, "cache"), InMemorySecretStore()) { _, _ -> Remote(initial.toBytes()) }
+            val repo = AppRepository(
+                container, clock,
+                Yahoo(server.url("/").trimEnd('/'), server.url("/cookie")), MultiSource(listOf(provider)),
+            )
+            assertTrue(repo.onboard("synthetic-owner", "ledger-store", "portfolio.fin", "master", "token", pass).isSuccess)
+            container.saveConfig(container.loadConfig().copy(displayCurrency = "USD"))
+            repo.refreshQuotes()
+            assertTrue(repo.editAsset("asset", AssetKind.SECURITY, "Synthetic Fund", "OTHER", null,
+                emptyList(), "USD", null, null).isSuccess)
+
+            // Replace the cache sidecar path with a non-empty directory so atomic rename fails.
+            val cache = container.marketCacheFile(initial.fileId)
+            cache.delete()
+            cache.mkdirs()
+            File(cache, "blocker").writeText("synthetic blocker")
+
+            val changed = "ticker, ISIN or currency changed"
+            val firstWarnings = repo.refreshQuotes()
+            assertTrue("warning must not be swallowed when cache write fails: $firstWarnings",
+                firstWarnings.any { it.startsWith("OTHER: $changed") })
+            assertEquals(600.0, (repo.state.value as AppState.Ready).valuation.gross, 0.0)
+            // Requoted was cleared despite the cache write failure, so the warning does not repeat.
+            assertTrue(repo.refreshQuotes().none { changed in it })
+        } finally { server.shutdown(); dir.deleteRecursively() }
+    }
 }

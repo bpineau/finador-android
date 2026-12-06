@@ -363,4 +363,126 @@ class SyncTest {
         assertEquals(1, Ledger.open(wc.readBytes(), pw).book.txs.size)
         assertTrue(sync(be).state().dirty)
     }
+
+    @Test fun returnedLedgerMatchesWorkingCopyAcrossEveryPath() {
+        fun assertMatchesDisk(label: String, returned: Ledger?) {
+            assertNotNull(label, returned)
+            val reopened = Ledger.open(wc.readBytes(), pw)
+            assertEquals(label, reopened.book, returned!!.book)
+            assertArrayEquals(label, reopened.fileId, returned.fileId)
+            assertArrayEquals(label, reopened.cacheKey, returned.cacheKey)
+        }
+
+        // 1. Clean fetch (syncOpening)
+        val base = emptyLedgerBytes()
+        val be = FakeBackend().apply { data = base; version = 1 }
+        assertMatchesDisk("clean fetch initial", sync(be).syncOpening(pw).ledger)
+        be.data = addDeposit(Ledger.open(base, pw)).toBytes()
+        be.version = 2
+        val cleanFetch = sync(be).syncOpening(pw)
+        assertFalse(cleanFetch.outcome.dirty)
+        assertMatchesDisk("clean fetch update", cleanFetch.ledger)
+
+        // 2. Mutate online
+        val mutateOnline = sync(be).mutateOpening(pw, "add") { addWithdraw(it) }
+        assertTrue(mutateOnline.outcome.pushed)
+        assertMatchesDisk("mutate online", mutateOnline.ledger)
+
+        // 3. Mutate offline (dirty)
+        be.offline = true
+        val mutateOffline = sync(be).mutateOpening(pw, "offline add") { addDeposit(it) }
+        assertTrue(mutateOffline.outcome.dirty)
+        assertMatchesDisk("mutate offline", mutateOffline.ledger)
+
+        // 4. Sync offline on fetch: working copy untouched, ledger is null
+        val wcBeforeOfflineSync = wc.readBytes()
+        val syncOfflineFetch = sync(be).syncOpening(pw)
+        assertNull("offline fetch does not touch working copy", syncOfflineFetch.ledger)
+        assertArrayEquals(wcBeforeOfflineSync, wc.readBytes())
+
+        // 5. Sync auth on fetch: working copy untouched, ledger is null
+        be.offline = false
+        be.auth = true
+        val syncAuthFetch = sync(be).syncOpening(pw)
+        assertNull("auth failure on fetch does not touch working copy", syncAuthFetch.ledger)
+        assertArrayEquals(wcBeforeOfflineSync, wc.readBytes())
+
+        // 6. Mutate auth (dirty)
+        val mutateAuth = sync(be).mutateOpening(pw, "auth add") { addWithdraw(it) }
+        assertTrue(mutateAuth.outcome.dirty)
+        assertMatchesDisk("mutate auth", mutateAuth.ledger)
+
+        // 7. Dirty + merge on syncOpening, with push failing offline
+        be.auth = false
+        be.data = addDeposit(Ledger.open(be.data!!, pw)).toBytes()
+        be.version++
+        be.beforePush = { be.offline = true }
+        val dirtyMergeOfflinePush = sync(be).syncOpening(pw)
+        be.beforePush = null
+        be.offline = false
+        assertTrue(dirtyMergeOfflinePush.outcome.dirty)
+        assertMatchesDisk("dirty+merge offline push", dirtyMergeOfflinePush.ledger)
+
+        // 8. Dirty + merge on syncOpening, with push failing auth
+        be.beforePush = { be.auth = true }
+        val dirtyMergeAuthPush = sync(be).syncOpening(pw)
+        be.beforePush = null
+        be.auth = false
+        assertTrue(dirtyMergeAuthPush.outcome.dirty)
+        assertMatchesDisk("dirty+merge auth push", dirtyMergeAuthPush.ledger)
+
+        // 9. Dirty + merge on syncOpening, pushing cleanly
+        be.data = addWithdraw(Ledger.open(be.data!!, pw)).toBytes()
+        be.version++
+        val dirtyMergeSync = sync(be).syncOpening(pw)
+        assertTrue(dirtyMergeSync.outcome.pushed)
+        assertMatchesDisk("dirty+merge sync", dirtyMergeSync.ledger)
+
+        // 10. Conflict + merge on mutateOpening
+        be.beforePush = {
+            be.data = addDeposit(Ledger.open(be.data!!, pw)).toBytes()
+            be.version++
+            be.beforePush = null
+        }
+        val conflictMutate = sync(be).mutateOpening(pw, "conflict mutate") { addWithdraw(it) }
+        assertTrue(conflictMutate.outcome.pushed)
+        assertMatchesDisk("conflict+merge mutate", conflictMutate.ledger)
+
+        // 11. Conflict + merge on syncOpening
+        be.offline = true
+        sync(be).mutateOpening(pw, "make dirty") { addDeposit(it) }
+        be.offline = false
+        be.beforePush = {
+            be.data = addWithdraw(Ledger.open(be.data!!, pw)).toBytes()
+            be.version++
+            be.beforePush = null
+        }
+        val conflictSync = sync(be).syncOpening(pw)
+        assertTrue(conflictSync.outcome.pushed)
+        assertMatchesDisk("conflict+merge sync", conflictSync.ledger)
+    }
+
+    @Test fun installFetchedSkipsDiskWriteWhenRemoteBytesMatchWorkingCopy() {
+        val v0 = emptyLedgerBytes()
+        val v1 = addDeposit(Ledger.open(v0, pw)).toBytes()
+        val backup = File(wc.path + ".bak")
+        wc.writeBytes(v1)
+        backup.writeBytes(v0)
+        st.writeText("""{"sha":"1","dirty":false}""")
+
+        val be = FakeBackend().apply { data = v1; version = 2 }
+        val res = sync(be).syncOpening(pw)
+        assertFalse(res.outcome.dirty)
+        assertEquals("2", sync(be).state().sha)
+        assertArrayEquals("working copy unchanged", v1, wc.readBytes())
+        assertArrayEquals("identical pull must not clobber previous backup", v0, backup.readBytes())
+        assertEquals(1, res.ledger!!.book.txs.size)
+
+        // Same invariant through openForRead when pull is due.
+        be.version = 3
+        val opened = Sync(be, wc, st, Duration.ZERO, now = { Instant.parse("2026-06-14T15:00:00Z") }).openForRead(pw)
+        assertEquals("3", sync(be).state().sha)
+        assertArrayEquals("identical openForRead pull must not clobber backup", v0, backup.readBytes())
+        assertEquals(1, opened.book.txs.size)
+    }
 }

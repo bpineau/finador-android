@@ -23,6 +23,7 @@ import fin.android.remote.RemoteConfig
 import fin.android.remote.RemoteError
 import fin.android.remote.Sync
 import fin.android.remote.SyncOutcome
+import fin.android.remote.SyncResult
 import fin.android.remote.SyncState
 import fin.android.storage.AtomicFile
 import fin.android.valuation.AssetDetail
@@ -114,11 +115,11 @@ class AppRepository(
             val opened = sync.openIfPresent(pass) ?: run {
                 created = true
                 AtomicFile.write(wc, Ledger.create(pass).toBytes())
-                val firstPush = sync.sync(pass)
-                check(firstPush.pushed) {
+                val firstPush = sync.syncOpening(pass)
+                check(firstPush.outcome.pushed) {
                     sync.state().authError ?: "Could not create the remote ledger. Check the connection, branch and write permission."
                 }
-                sync.openForRead(pass)
+                firstPush.ledger ?: sync.openForRead(pass)
             }
             container.saveConfig(cfg)
             container.secretStore.putPat(token.trim())
@@ -202,11 +203,12 @@ class AppRepository(
                 runCatching {
                     val sync = container.buildSync(cfg, token, clock::instant)
                     if (forceSync) {
-                        val outcome = sync.sync(pass)
-                        val opened = Ledger.open(container.workingCopy(cfg).readBytes(), pass)
+                        val result = sync.syncOpening(pass)
+                        val opened = result.ledger ?: ledger ?: Ledger.open(container.workingCopy(cfg).readBytes(), pass)
                         reconcileMarket(opened.book, ledger?.book)
                         ledger = opened
                         val st = sync.state()
+                        val outcome = result.outcome
                         if (st.authError != null || outcome.message == "offline" || (!outcome.pushed && outcome.dirty)) {
                             syncError = outcome.message
                         } else {
@@ -247,7 +249,12 @@ class AppRepository(
                 )
                 market = refreshed.market
                 offHours = refreshed.offHours
-                CacheSidecar.write(container.marketCacheFile(l.fileId), l.cacheKey, refreshed.market)
+                val cache = container.marketCacheFile(l.fileId)
+                runCatching { CacheSidecar.write(cache, l.cacheKey, refreshed.market) }.onFailure {
+                    // Quotes are already live in memory: a cache write error must neither drop
+                    // the warnings (split advice / instrument changed) nor skip clearing requoted.
+                    cache.delete()
+                }
                 val changed = requoted.mapNotNull { l.book.assets[it] }.map(Quotes::instrumentChangedWarning)
                 requoted = emptySet()
                 changed + refreshed.warnings
@@ -347,26 +354,26 @@ class AppRepository(
     }
 
     /**
-     * Shared mutate→reopen→emit path for every ledger write. The lock is already held (callers wrap
-     * this in [exclusive]); a validation failure inside [fn] propagates as Result.failure without
+     * Shared mutate->emit path for every ledger write. The lock is already held (callers wrap this
+     * in [exclusive]); a validation failure inside [fn] propagates as Result.failure without
      * touching the persisted copy (see [fin.android.remote.Sync.mutate]).
      */
     private fun mutateLocked(message: String, fn: (Ledger) -> Ledger): Result<SyncOutcome> =
-        withSyncLocked { sync, pass -> sync.mutate(pass, "finador-android: $message", fn = fn) }
+        withSyncLocked { sync, pass -> sync.mutateOpening(pass, "finador-android: $message", fn = fn) }
 
     /**
-     * Shared run-sync-op→reopen→emit plumbing for [mutateLocked] and [syncNow]: builds the [Sync]
-     * from stored config/secrets, runs [op], then reopens the (possibly merged) working copy and
-     * re-emits Ready. The lock is already held.
+     * Shared run-sync-op->emit plumbing for [mutateLocked] and [syncNow]: builds the [Sync] from
+     * stored config/secrets, runs [op], adopts the returned (already-opened) [Ledger], and re-emits
+     * Ready. The lock is already held.
      */
-    private fun withSyncLocked(op: (Sync, String) -> SyncOutcome): Result<SyncOutcome> {
+    private fun withSyncLocked(op: (Sync, String) -> SyncResult): Result<SyncOutcome> {
         val cfg = container.loadConfig()
         val token = container.secretStore.getPat() ?: return Result.failure(IllegalStateException("no token"))
         val pass = passphrase ?: return Result.failure(IllegalStateException("locked"))
         return runCatching {
             val sync = container.buildSync(cfg, token, clock::instant)
-            val outcome = op(sync, pass)
-            val opened = Ledger.open(container.workingCopy(cfg).readBytes(), pass)
+            val result = op(sync, pass)
+            val opened = result.ledger ?: ledger ?: Ledger.open(container.workingCopy(cfg).readBytes(), pass)
             reconcileMarket(opened.book, ledger?.book)
             ledger = opened
             val cache = container.marketCacheFile(opened.fileId)
@@ -376,12 +383,12 @@ class AppRepository(
                 cache.delete()
             }
             emitReady(sync.state(), refreshing = false)
-            outcome
+            result.outcome
         }
     }
 
     suspend fun syncNow(): Result<SyncOutcome> = exclusive {
-        withSyncLocked { sync, pass -> sync.sync(pass) }
+        withSyncLocked { sync, pass -> sync.syncOpening(pass) }
     }
 
     suspend fun forget() = exclusive {
@@ -397,6 +404,8 @@ class AppRepository(
     }
 
     fun currentBook(): Book? = ledger?.book
+
+    internal fun currentLedger(): Ledger? = ledger
 
     private fun unlockInternal(cfg: RemoteConfig, pass: String) {
         val token = container.secretStore.getPat() ?: error("no token")
