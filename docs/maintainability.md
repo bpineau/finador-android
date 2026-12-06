@@ -45,7 +45,7 @@ uses stable `viewModelFactory`/`initializer`, without a generic unchecked cast o
 ## 3. Navigation 3
 
 [Navigation 2 is maintenance-only](https://developer.android.com/jetpack/androidx/releases/navigation).
-Navigation 3 runtime and UI 1.2.1 replace navigation-compose and fit the existing SDK requirements.
+Navigation 3 runtime and UI 1.2.2 replace navigation-compose and fit the existing SDK requirements.
 Both are AndroidX; the serialization plugin was already required by the ledger.
 
 Eleven Compose destinations include three identifier-bearing routes. NavigationState owns the
