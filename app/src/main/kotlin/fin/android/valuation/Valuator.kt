@@ -353,6 +353,10 @@ internal class Valuer(
         return null
     }
 
+    /** True when the property's latest estimate at `at` is zero (closed position, Go D61). */
+    private fun propertyClosed(acc: String, asset: String): Boolean =
+        lastStatement(acc, asset)?.amount?.amount?.signum() == 0
+
     // ---- per-position tax (value.go) ----
 
     private fun positionTax(acc: Account, asset: Asset, gross: Double): Double = when (acc.tax) {
@@ -427,13 +431,16 @@ internal class Valuer(
         is TaxRule.Gains -> maxOf(0.0, gross - accountBasis(acc)) * rate(acc.tax)
     }
 
-    /** buys − sells + fees, plus the declared cash (counted in gross, never a gain) and the
-     *  first estimate of each property adopted without a paid purchase (D58); clamped to 0.
-     *  Mirrors Go `value.go accountBasis` (D29). */
+    /** buys - sells + fees, plus the declared cash (counted in gross, never a gain) and the
+     *  first estimate of each open property adopted without a paid purchase (D58, D61); clamped
+     *  to 0. Mirrors Go `value.go accountBasis` (D29). */
     private fun accountBasis(acc: Account): Double {
         var basis = 0.0
         for (t in sortedTxs) {
             if (t.date.isAfter(at) || t.account != acc.id) continue
+            if (t.asset != null && book.assets[t.asset]?.kind == AssetKind.PROPERTY && propertyClosed(acc.id, t.asset)) {
+                continue
+            }
             val sign = when (t.kind) {
                 TxKind.buy, TxKind.fee -> 1.0
                 TxKind.sell -> -1.0
@@ -443,7 +450,7 @@ internal class Valuer(
         }
         basis += cashValue(acc)
         for (p in propertyPairs()) {
-            if (p.account.id != acc.id) continue
+            if (p.account.id != acc.id || propertyClosed(acc.id, p.asset.id)) continue
             val (opening, paid) = propertyBasis(acc.id, p.asset.id)
             if (!paid) basis += opening // a paid purchase is among the trades above
         }

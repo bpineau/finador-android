@@ -89,6 +89,11 @@ class EndpointFuzzTest {
             } else {
                 null
             }
+            val amt = if (kind == TxKind.statement && rng.nextInt(4) == 0) {
+                BigDecimal.ZERO
+            } else {
+                BigDecimal(100 * (1 + rng.nextInt(9)))
+            }
             Tx(
                 id = "t%02d".format(i),
                 date = LocalDate.parse("2026-02-%02d".format(1 + rng.nextInt(4))), // same-day collisions on purpose
@@ -96,7 +101,7 @@ class EndpointFuzzTest {
                 asset = asset,
                 kind = kind,
                 qty = BigDecimal(1 + rng.nextInt(9)),
-                amount = Money(BigDecimal(100 * (1 + rng.nextInt(9))), ccys[rng.nextInt(2)]),
+                amount = Money(amt, ccys[rng.nextInt(2)]),
             )
         }.associateBy { it.id }
 

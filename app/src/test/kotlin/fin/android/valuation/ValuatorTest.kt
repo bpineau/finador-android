@@ -479,6 +479,53 @@ class ValuatorTest {
         assertNull(v.taxNote)
     }
 
+    /**
+     * Mirrors value_test.go TestClosedPropertyContributesNoEnvelopeBasis (D61): a property
+     * declared at 0 is closed and must leave no opening, purchase or fee basis in the envelope's
+     * tax calculation, so a sibling holding in the same gains envelope keeps its full latent tax.
+     */
+    @Test fun closedPropertyContributesNoEnvelopeBasis() {
+        val accounts = mapOf("env" to Account("env", "Patrimoine", "EUR", TaxRule.Gains(BigDecimal("0.30"))))
+        val assets = mapOf(
+            "prop" to Asset("prop", AssetKind.PROPERTY, "Ancien bien", ccy = "EUR"),
+            "etf" to Asset("etf", AssetKind.SECURITY, "CW8", ticker = "CW8.PA", ccy = "EUR"),
+        )
+        val market = MarketData(
+            prices = mapOf("etf" to PriceSeries(listOf(PricePoint(d("2026-06-05"), 150.0)))),
+        )
+
+        // Adopted by statement then closed at 0: only the ETF's gain (150 - 100) is taxed.
+        val adopted = Book(
+            accounts = accounts,
+            assets = assets,
+            txs = listOf(
+                tx("2026-01-01", "env", "prop", TxKind.statement, amount = eur("200")),
+                tx("2026-02-01", "env", "prop", TxKind.statement, amount = eur("0")),
+                tx("2026-03-01", "env", "etf", TxKind.buy, "1", eur("100")),
+            ).associateBy { it.id },
+            config = mapOf("currency" to "EUR"),
+        )
+        val vAdopted = Valuator.value(adopted, market, at = d("2026-06-05"))
+        assertEquals(150.0, vAdopted.gross, tol)
+        assertEquals(15.0, vAdopted.tax, tol)
+
+        // Bought with a fee then closed at 0: neither buy nor fee shields the ETF's gain.
+        val bought = Book(
+            accounts = accounts,
+            assets = assets,
+            txs = listOf(
+                tx("2026-01-01", "env", "prop", TxKind.buy, "1", eur("200")),
+                tx("2026-01-02", "env", "prop", TxKind.fee, amount = eur("20")),
+                tx("2026-02-01", "env", "prop", TxKind.statement, amount = eur("0")),
+                tx("2026-03-01", "env", "etf", TxKind.buy, "1", eur("100")),
+            ).associateBy { it.id },
+            config = mapOf("currency" to "EUR"),
+        )
+        val vBought = Valuator.value(bought, market, at = d("2026-06-05"))
+        assertEquals(150.0, vBought.gross, tol)
+        assertEquals(15.0, vBought.tax, tol)
+    }
+
     private fun propertyPurchaseBook(): Book {
         val accounts = mapOf("env" to Account("env", "Envelope", "EUR", TaxRule.Gains(BigDecimal("0.20"))))
         val assets = mapOf("property" to Asset("property", AssetKind.PROPERTY, "House", ccy = "EUR"))
