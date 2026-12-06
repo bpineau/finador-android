@@ -88,15 +88,25 @@ object Quotes {
         val warnings: List<String> = emptyList(),
     )
 
+    /**
+     * How far back a price series reaches by default, mirroring Go's `priceHistoryYears = 10`
+     * (`internal/market/refresh.go`), so the asset price chart shows years of history even for a
+     * recently bought security.
+     */
+    const val PRICE_HISTORY_YEARS = 10L
+
     fun refresh(
         book: Book,
         existing: MarketData?,
-        from: LocalDate,
+        from: LocalDate? = null,
         now: LocalDate,
         referenceCcy: String? = null,
         multi: MultiSource = MultiSource.default(),
         yahoo: Yahoo = Yahoo(),
-    ): MarketData = refreshDetailed(book, existing, from, now, referenceCcy, multi, yahoo, extendedHours = false).market
+    ): MarketData = refreshDetailed(
+        book, existing, from = from ?: now.minusYears(PRICE_HISTORY_YEARS), now = now,
+        referenceCcy = referenceCcy, multi = multi, yahoo = yahoo, extendedHours = false,
+    ).market
 
     /**
      * [refresh] with the extended-hours opt-in (parity with the Go reference's
@@ -116,28 +126,39 @@ object Quotes {
     fun refreshExtended(
         book: Book,
         existing: MarketData?,
-        from: LocalDate,
+        from: LocalDate? = null,
         now: LocalDate,
         referenceCcy: String? = null,
         multi: MultiSource = MultiSource.default(),
         yahoo: Yahoo = Yahoo(),
-    ): Refresh = refreshDetailed(book, existing, from, now, referenceCcy, multi, yahoo, extendedHours = true)
+    ): Refresh = refreshDetailed(
+        book, existing, from = from ?: now.minusYears(PRICE_HISTORY_YEARS), now = now,
+        referenceCcy = referenceCcy, multi = multi, yahoo = yahoo, extendedHours = true,
+    )
 
     /**
      * The one implementation behind [refresh] and [refreshExtended], with the extended-hours
      * opt-in as a parameter and the whole [Refresh] as its answer. What the app itself calls: it
      * must store the market, show the prints AND surface the warnings, whichever mode it is in.
+     *
+     * Mirrors the Go reference's `Refresh` + `RefreshFX` + `refreshProxies` + `SpotRefresh`
+     * (`internal/market/refresh.go`): daily series already fetched today (`fetchedAt >= now` with
+     * `histFrom` already covering the floor) are skipped, leaving intraday refreshes to the single
+     * batched `yahoo.quotes` spot pass; incremental price refreshes resume at `n - 2` so an
+     * intraday spot print never triggers a false restatement; and `histFrom` prevents repeated
+     * deep back-fills on weekend floors or young listings.
      */
     fun refreshDetailed(
         book: Book,
         existing: MarketData?,
-        from: LocalDate,
+        from: LocalDate? = null,
         now: LocalDate,
         referenceCcy: String? = null,
         multi: MultiSource = MultiSource.default(),
         yahoo: Yahoo = Yahoo(),
         extendedHours: Boolean = false,
     ): Refresh {
+        val baseFloor = from ?: now.minusYears(PRICE_HISTORY_YEARS)
         // The effective display currency must have its FX series fetched too, so a value/gain
         // shown in a non-book currency can be converted. Falls back to the book's, then EUR.
         val refCcy = referenceCcy?.trim()?.uppercase()?.ifBlank { null } ?: book.config["currency"] ?: "EUR"
@@ -149,12 +170,13 @@ object Quotes {
         val prices = LinkedHashMap(usable.prices.mapValues { it.value.withoutEstimates() })
         val fx = LinkedHashMap(usable.fx)
         val dividends = LinkedHashMap(usable.dividends)
+        val proxyOpens = LinkedHashMap(usable.proxyOpens)
         val currencies = linkedSetOf<String>()
         val warnings = mutableListOf<String>()
 
-        // asset id → (declared ticker, declared currency), the spot pass's targets.
-        val spotTargets = LinkedHashMap<String, Pair<String, String>>()
-        // asset id → the employee-savings fund it is, the nowcast's targets. Kept apart from
+        // asset id -> (declared ticker, declared currency, quote key), the spot pass's targets.
+        val spotTargets = LinkedHashMap<String, Triple<String, String, String>>()
+        // asset id -> the employee-savings fund it is, the nowcast's targets. Kept apart from
         // spotTargets because no quote provider covers an FCPE: its live price is an estimate.
         val fundTargets = LinkedHashMap<String, AirfundFund>()
 
@@ -162,21 +184,27 @@ object Quotes {
             currencies.add(asset.ccy)
             if (asset.kind != AssetKind.SECURITY) continue
             if (asset.ticker == null && asset.isin == null) continue
+            val key = asset.quoteKey()
             val fund = AirfundFunds.byTicker(asset.ticker)
             if (fund != null) {
                 fundTargets[asset.id] = fund
                 currencies.add(fund.proxyCcy) // the proxy's own currency must be convertible
             } else {
-                asset.ticker?.let { spotTargets[asset.id] = it to asset.ccy }
+                asset.ticker?.let { spotTargets[asset.id] = Triple(it, asset.ccy, key) }
             }
             // A series fetched for another instrument (the ticker, ISIN or currency was edited,
             // maybe on another device) holds numbers that are not this asset's, possibly in another
             // currency: drop them and fetch afresh (mirrors Go's refresh).
-            val key = asset.quoteKey()
             if (asset.id in invalidated) {
                 warnings += instrumentChangedWarning(asset)
             }
-            var daily = multi.daily(Ref(asset.ticker, asset.isin), fetchFrom(prices[asset.id], from)) ?: continue
+            val assetFloor = priceHistoryFloor(book, asset.id, baseFloor)
+            var cached = prices[asset.id]
+            // Already fetched today and back-filled to the floor: skip the daily pass (Go refresh.go:63).
+            // The batched spot pass below still updates today's live price.
+            if (isFreshDaily(cached, assetFloor, now)) continue
+            var reqFrom = priceFetchFrom(book, asset.id, cached, baseFloor)
+            var daily = multi.daily(Ref(asset.ticker, asset.isin), reqFrom) ?: continue
             // The declared currency is the contract here exactly as it is on the spot pass below: a
             // series served in another currency (an FT twin listing) would be merged into a series
             // the valuation reads as the declared one, and persisted. Skipping leaves `fetchedAt`
@@ -189,15 +217,14 @@ object Quotes {
             if (!Units.same(daily.currency, asset.ccy)) continue
             // A source that RESTATES its history - a share split, a currency redenomination, a
             // class merge - answers the overlap day with a different close. The fetch above is
-            // incremental (it starts at the last cached point), so merging such an answer would
-            // leave the old scale in front of the new one: a permanent cliff the valuation, the
-            // chart and the TWR all read as a session that never happened (after a 4:1 split,
-            // -75%). Rebuild the whole series from the source instead (Go D40).
-            var cached = prices[asset.id]
+            // incremental (it starts at the point before the last cached one), so merging such an
+            // answer would leave the old scale in front of the new one: a permanent cliff the
+            // valuation, the chart and the TWR all read as a session that never happened (after a
+            // 4:1 split, -75%). Rebuild the whole series from the source instead (Go D40).
             val restatement = restated(cached, daily.closes)
             if (restatement != null) {
                 val label = asset.ticker ?: asset.isin ?: asset.name
-                val full = multi.daily(Ref(asset.ticker, asset.isin), from)
+                val full = multi.daily(Ref(asset.ticker, asset.isin), assetFloor)
                 if (full == null || !Units.same(full.currency, asset.ccy)) {
                     warnings += "$label: the source restated its history (split or redenomination) " +
                         "and the deep re-fetch failed: quotes ignored"
@@ -209,11 +236,15 @@ object Quotes {
                 // The advice comes FIRST, since the holder is shown one message.
                 splitAdvice(book, asset.id, label, restatement)?.let { warnings += it }
                 warnings += "$label: history restated by the source on ${restatement.on} " +
-                    "(split or redenomination) - series rebuilt from $from; check the ledger quantities"
+                    "(split or redenomination) - series rebuilt from $assetFloor; check the ledger quantities"
                 cached = null
+                reqFrom = assetFloor
                 daily = full
             }
-            prices[asset.id] = (cached ?: PriceSeries()).merge(daily.closes).copy(fetchedAt = now, quote = key)
+            val newHistFrom = earlierOf(cached?.histFrom, reqFrom)
+            prices[asset.id] = (cached ?: PriceSeries())
+                .merge(daily.closes)
+                .copy(fetchedAt = now, histFrom = newHistFrom, quote = key)
             if (daily.dividends.isNotEmpty()) {
                 // Upsert by ex-date (mirror Go's mergeDividends): an incremental fetch returns only a
                 // recent window, so overwriting would drop previously-cached historical dividends.
@@ -232,34 +263,53 @@ object Quotes {
         for (tx in book.txs.values) currencies.add(tx.amount.ccy)
         currencies.add(refCcy)
 
-        // The nowcast proxies. Fetched whether or not the user holds them, since standing in for a
-        // fund's unpublished days is all they are here for; cached under a reserved key.
+        // The nowcast proxies (mirrors Go `refreshProxies`, internal/market/refresh.go:645-693).
+        // Fetched once a day over a short lookback around the last published NAV and replaced whole
+        // (adjusted closes restate on distributions). Cached under a reserved key; raw open-to-close
+        // ratios for NavAnchor.OPEN funds stay in [proxyOpens] so skipped intraday refreshes keep
+        // their open anchor. Estimates themselves are still never stored.
+        val proxiesBySymbol = LinkedHashMap<String, MutableList<Pair<String, AirfundFund>>>()
+        for ((assetId, fund) in fundTargets) {
+            proxiesBySymbol.getOrPut(fund.proxy) { mutableListOf() }.add(assetId to fund)
+        }
         val proxies = fundTargets.values.distinctBy { it.proxy }
-        // proxy symbol → its sessions' open-to-close ratios, for the funds struck at the open.
-        // Held for this pass only: an estimate is never cached, and neither is what anchors it.
-        val openFactors = LinkedHashMap<String, PriceSeries>()
         for (fund in proxies) {
             val key = Nowcast.proxyKey(fund.proxy)
-            // A fund struck at the open needs the proxy's opening print of its last NAV's day, a
-            // couple of business days back, which an incremental window starting at the last cached
-            // close would not reach. Widening it costs no extra call, only a few closes to merge.
-            var start = fetchFrom(prices[key], from)
-            if (fund.navAnchor == NavAnchor.OPEN) start = minOf(start, now.minusDays(ANCHOR_WINDOW_DAYS))
+            val cachedProxy = prices[key]
+            if (cachedProxy?.fetchedAt != null && !cachedProxy.fetchedAt.isBefore(now) && cachedProxy.histFrom != null) {
+                continue
+            }
+            val group = proxiesBySymbol.getValue(fund.proxy)
+            val earliestNav = group
+                .mapNotNull { (assetId, _) -> prices[assetId]?.points?.lastOrNull()?.date }
+                .minOrNull()
+            val start = earliestNav?.minusDays(PROXY_LOOKBACK_DAYS) ?: now.minusDays(2 * PROXY_LOOKBACK_DAYS)
             val daily = multi.daily(Ref(fund.proxy, null), start) ?: continue
             // Same contract: the proxy's declared currency is what the nowcast converts FROM.
             if (!Units.same(daily.currency, fund.proxyCcy)) continue
-            prices[key] = (prices[key] ?: PriceSeries()).merge(daily.closes).copy(fetchedAt = now)
-            if (daily.openFactors.isNotEmpty()) openFactors[fund.proxy] = PriceSeries(daily.openFactors)
+            prices[key] = PriceSeries(fetchedAt = now, histFrom = start).merge(daily.closes)
+            val needsOpen = group.any { (_, f) -> f.navAnchor == NavAnchor.OPEN }
+            if (needsOpen && daily.openFactors.isNotEmpty()) {
+                proxyOpens[fund.proxy] = PriceSeries(fetchedAt = now, histFrom = start).merge(daily.openFactors)
+            } else {
+                proxyOpens.remove(fund.proxy)
+            }
         }
 
         // The rate is needed AT THE DATE the record carries, not today: a historical deposit is
         // crossed at the rate of its own day. The FX floor therefore reaches a week before the
         // oldest record of the book, whatever window the caller asked for (Go D43).
-        val fxFloor = fxHistoryFloor(book, from)
+        val fxFloor = fxHistoryFloor(book, baseFloor)
         for (ccy in currencies) {
             if (ccy == "USD") continue
-            val series = yahoo.fxToUsd(ccy, fetchFrom(fx[ccy], fxFloor)) ?: continue
-            fx[ccy] = (fx[ccy] ?: PriceSeries()).merge(series.points).copy(fetchedAt = now)
+            val cachedFx = fx[ccy]
+            if (isFreshDaily(cachedFx, fxFloor, now)) continue
+            val reqFrom = fxFetchFrom(book, cachedFx, baseFloor)
+            val series = yahoo.fxToUsd(ccy, reqFrom) ?: continue
+            val newHistFrom = earlierOf(cachedFx?.histFrom, reqFrom)
+            fx[ccy] = (cachedFx ?: PriceSeries())
+                .merge(series.points)
+                .copy(fetchedAt = now, histFrom = newHistFrom)
         }
 
         // The published NAVs are in; estimate the days the funds have not priced yet.
@@ -267,18 +317,21 @@ object Quotes {
         for ((assetId, fund) in fundTargets) {
             val series = prices[assetId] ?: continue
             prices[assetId] = Nowcast
-                .forward(series, prices[Nowcast.proxyKey(fund.proxy)], fund, converter, openFactors[fund.proxy])
+                .forward(series, prices[Nowcast.proxyKey(fund.proxy)], fund, converter, proxyOpens[fund.proxy])
         }
 
-        // One batched call for every live price: securities, nowcast proxies and FX alike.
+        // One batched call for every live price: securities, cached nowcast proxies and FX alike.
+        // Mirrors Go `SpotRefresh`: never stamps `fetchedAt`, so a failed daily pass is not masked
+        // by a live print and will still run on the next refresh.
         val fxSymbols = currencies.filter { it != "USD" }.associateBy({ "${it}USD=X" }, { it })
+        val liveProxies = proxies.filter { prices[Nowcast.proxyKey(it.proxy)]?.points?.isNotEmpty() == true }
         val quotes = yahoo.quotes(
-            spotTargets.values.map { it.first } + proxies.map { it.proxy } + fxSymbols.keys,
+            spotTargets.values.map { it.first } + liveProxies.map { it.proxy } + fxSymbols.keys,
             extendedHours = extendedHours,
         )
         val offHours = LinkedHashMap<String, OffHoursPrint>()
         for ((assetId, target) in spotTargets) {
-            val (ticker, ccy) = target
+            val (ticker, ccy, key) = target
             val q = quotes[ticker] ?: continue
             // The declared currency is the contract: a quote from a twin listing in another
             // currency is dropped, never spliced into a series denominated in the first one.
@@ -289,23 +342,24 @@ object Quotes {
                 offHours[assetId] = OffHoursPrint(ticker, ccy, it.price, it.time, it.session, q.time)
             }
             prices[assetId] = (prices[assetId] ?: PriceSeries())
-                .merge(listOf(PricePoint(dayOf(q), q.price))).copy(fetchedAt = now)
+                .merge(listOf(PricePoint(dayOf(q), q.price)))
+                .copy(quote = key)
         }
         for ((symbol, ccy) in fxSymbols) {
             val q = quotes[symbol] ?: continue
             if (!Units.same(q.currency, "USD")) continue // FX series hold USD per unit
             fx[ccy] = (fx[ccy] ?: PriceSeries())
-                .merge(listOf(PricePoint(dayOf(q), q.price))).copy(fetchedAt = now)
+                .merge(listOf(PricePoint(dayOf(q), q.price)))
         }
 
         // The proxies' own live prices, then the funds' estimated ones. The proxy point lands
         // first so the next refresh anchors on the freshest close the app has.
-        for (fund in proxies) {
+        for (fund in liveProxies) {
             val q = quotes[fund.proxy] ?: continue
             if (!Units.same(q.currency, fund.proxyCcy)) continue
             val key = Nowcast.proxyKey(fund.proxy)
             prices[key] = (prices[key] ?: PriceSeries())
-                .merge(listOf(PricePoint(dayOf(q), q.price))).copy(fetchedAt = now)
+                .merge(listOf(PricePoint(dayOf(q), q.price)))
         }
         // Rebuilt after the FX spot pass, so the fallback rate is the freshest one the app holds.
         val liveConverter = Converter(fx)
@@ -315,11 +369,10 @@ object Quotes {
             if (!Units.same(q.currency, fund.proxyCcy)) continue
             val rate = Nowcast.liveRate(quotes, fund.proxyCcy, fund.ccy)
             prices[assetId] = Nowcast
-                .live(series, prices[Nowcast.proxyKey(fund.proxy)], fund, q, rate, liveConverter, openFactors[fund.proxy])
-                .copy(fetchedAt = now)
+                .live(series, prices[Nowcast.proxyKey(fund.proxy)], fund, q, rate, liveConverter, proxyOpens[fund.proxy])
         }
 
-        return Refresh(MarketData(prices, fx, dividends), offHours, warnings)
+        return Refresh(MarketData(prices, fx, dividends, proxyOpens), offHours, warnings)
     }
 
     /**
@@ -420,32 +473,72 @@ object Quotes {
         BigDecimal(f).setScale(3, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
 
     /**
+     * Earliest date a price series must cover: [floor] (10 years back by default), or a week before
+     * the asset's earliest transaction when that is older (mirrors Go `priceHistoryFloor`).
+     */
+    internal fun priceHistoryFloor(book: Book, assetId: String, floor: LocalDate): LocalDate {
+        val first = book.txs.values.filter { it.asset == assetId }.minOfOrNull { it.date } ?: return floor
+        return minOf(floor, first.minusDays(7))
+    }
+
+    /**
+     * Where to start a security's daily fetch (mirrors Go `priceFetchFrom`, refresh.go:512-524):
+     * - not yet back-filled to the floor (`histFrom` absent or after the floor) -> fetch from floor;
+     * - already deep enough -> fetch from the point BEFORE the last one (`n - 2`), because the last
+     *   point is rewritten intraday by the spot pass and comparing it in [restated] would read a
+     *   2 % intraday move as a split.
+     */
+    internal fun priceFetchFrom(book: Book, assetId: String, cached: PriceSeries?, baseFloor: LocalDate): LocalDate {
+        val floor = priceHistoryFloor(book, assetId, baseFloor)
+        val histFrom = cached?.histFrom
+        if (histFrom == null || floor.isBefore(histFrom)) return floor
+        val pts = cached.points
+        return when {
+            pts.size >= 2 -> pts[pts.size - 2].date
+            pts.size == 1 -> pts[0].date
+            else -> floor
+        }
+    }
+
+    /**
      * The earliest date an FX series must cover: a week before the oldest record of the book, since
      * any record may be denominated in any currency. Never later than the caller's own [floor].
      */
-    private fun fxHistoryFloor(book: Book, floor: LocalDate): LocalDate {
+    internal fun fxHistoryFloor(book: Book, floor: LocalDate): LocalDate {
         val oldest = book.txs.values.minOfOrNull { it.date } ?: return floor
         return minOf(floor, oldest.minusDays(7))
     }
 
     /**
-     * Where to start the daily fetch: from the last cached close once the series already reaches
-     * back to [floor], from [floor] otherwise. A series whose own history starts after [floor] (a
-     * recent listing) can never satisfy that test, so it refetches in full - which is cheap, since
-     * that is exactly the case with few closes to send.
+     * Where to start an FX fetch (mirrors Go `fxFetchFrom`, refresh.go:545-554): back-fill down to
+     * [fxHistoryFloor] once (`histFrom`), then refresh incrementally from the last cached close.
      */
-    private fun fetchFrom(cached: PriceSeries?, floor: LocalDate): LocalDate {
-        val first = cached?.points?.firstOrNull()?.date ?: return floor
-        if (first.isAfter(floor)) return floor
-        return cached.points.last().date
+    internal fun fxFetchFrom(book: Book, cached: PriceSeries?, baseFloor: LocalDate): LocalDate {
+        val floor = fxHistoryFloor(book, baseFloor)
+        val histFrom = cached?.histFrom
+        if (histFrom == null || floor.isBefore(histFrom)) return floor
+        return cached.points.lastOrNull()?.date ?: floor
     }
 
     /**
-     * How far back a proxy's daily window is widened for a fund struck at the OPEN: enough to hold
-     * the opening print of the last published NAV's day, which lands about two business days late
-     * (a long week-end plus a holiday is the worst case this covers).
+     * True when [cached] has already been daily-refreshed today AND back-filled at least down to
+     * [floor]. A legacy sidecar without [PriceSeries.histFrom] returns false once so it back-fills
+     * and stamps [PriceSeries.histFrom].
      */
-    private const val ANCHOR_WINDOW_DAYS = 14L
+    private fun isFreshDaily(cached: PriceSeries?, floor: LocalDate, now: LocalDate): Boolean {
+        val fetchedAt = cached?.fetchedAt ?: return false
+        val histFrom = cached.histFrom ?: return false
+        return !fetchedAt.isBefore(now) && !floor.isBefore(histFrom)
+    }
+
+    private fun earlierOf(a: LocalDate?, b: LocalDate): LocalDate =
+        if (a == null || b.isBefore(a)) b else a
+
+    /**
+     * How many days before a fund's last published NAV its proxy's closes start (mirrors Go
+     * `proxyLookback = 14`, refresh.go:636): covers any holiday around the NAV date.
+     */
+    private const val PROXY_LOOKBACK_DAYS = 14L
 
     /**
      * The civil day a live quote belongs to: the venue's own, never UTC ([VenueDay]). A print

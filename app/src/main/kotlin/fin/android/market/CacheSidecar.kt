@@ -96,11 +96,21 @@ private data class PriceSeriesDto(
     val points: List<PricePointDto> = emptyList(),
     val fetchedAt: String? = null,
     val quote: String? = null,
+    val histFrom: String? = null,
 ) {
-    fun toDomain() = PriceSeries(points.map { it.toDomain() }, fetchedAt?.let { LocalDate.parse(it) }, quote = quote)
+    fun toDomain() = PriceSeries(
+        points = points.map { it.toDomain() },
+        fetchedAt = fetchedAt?.let { LocalDate.parse(it) },
+        quote = quote,
+        histFrom = histFrom?.let { LocalDate.parse(it) },
+    )
     companion object {
-        fun from(s: PriceSeries) =
-            PriceSeriesDto(s.points.map { PricePointDto.from(it) }, s.fetchedAt?.toString(), s.quote)
+        fun from(s: PriceSeries) = PriceSeriesDto(
+            points = s.points.map { PricePointDto.from(it) },
+            fetchedAt = s.fetchedAt?.toString(),
+            quote = s.quote,
+            histFrom = s.histFrom?.toString(),
+        )
     }
 }
 
@@ -120,17 +130,20 @@ private data class MarketDataDto(
     val prices: Map<String, PriceSeriesDto> = emptyMap(),
     val fx: Map<String, PriceSeriesDto> = emptyMap(),
     val dividends: Map<String, List<DividendEventDto>> = emptyMap(),
+    val proxyOpens: Map<String, PriceSeriesDto> = emptyMap(),
 ) {
     fun toDomain() = MarketData(
         prices = prices.mapValues { it.value.toDomain() },
         fx = fx.mapValues { it.value.toDomain() },
         dividends = dividends.mapValues { it.value.map { d -> d.toDomain() } },
+        proxyOpens = proxyOpens.mapValues { it.value.toDomain() },
     )
     companion object {
         fun from(m: MarketData) = MarketDataDto(
             prices = m.prices.mapValues { PriceSeriesDto.from(it.value) },
             fx = m.fx.mapValues { PriceSeriesDto.from(it.value) },
             dividends = m.dividends.mapValues { it.value.map { d -> DividendEventDto.from(d) } },
+            proxyOpens = m.proxyOpens.mapValues { PriceSeriesDto.from(it.value) },
         )
     }
 }

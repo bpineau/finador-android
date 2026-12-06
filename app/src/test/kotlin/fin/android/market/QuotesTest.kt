@@ -325,12 +325,20 @@ class QuotesTest {
 
     // Re-downloading years of closes per asset on every refresh is what gets a phone throttled -
     // and a throttled fetch falls through to end-of-day providers, which is the lag itself.
-    @Test fun deepSeriesRefetchesOnlyFromItsLastClose() {
+    // Mirrors Go `priceFetchFrom`: once histFrom covers the floor, resume at n - 2 (the point
+    // before the last cached one, since the last point may hold an intraday spot print).
+    @Test fun deepSeriesRefetchesOnlyFromBeforeItsLastClose() {
         val provider = FakeProvider(DailyData(currency = "USD", closes = emptyList()))
         val existing = MarketData(
             prices = mapOf(
                 "aa" to PriceSeries(
-                    listOf(PricePoint(d("2025-12-01"), 90.0), PricePoint(d("2026-06-02"), 100.0)),
+                    listOf(
+                        PricePoint(d("2025-12-01"), 90.0),
+                        PricePoint(d("2026-06-01"), 98.0),
+                        PricePoint(d("2026-06-02"), 100.0),
+                    ),
+                    fetchedAt = d("2026-06-02"),
+                    histFrom = d("2026-01-01"),
                 ),
             ),
         )
@@ -340,10 +348,10 @@ class QuotesTest {
             multi = MultiSource(listOf(provider)), yahoo = yahoo(),
         )
 
-        assertEquals(listOf(d("2026-06-02")), provider.from)
+        assertEquals(listOf(d("2026-06-01")), provider.from)
     }
 
-    // A series that does not reach the floor yet must still be back-filled in full.
+    // A series whose histFrom is absent or shallower than the floor must back-fill from the floor.
     @Test fun shallowSeriesRefetchesFromTheFloor() {
         val provider = FakeProvider(DailyData(currency = "USD", closes = emptyList()))
         val existing = MarketData(
@@ -624,6 +632,7 @@ class QuotesTest {
                         PricePoint(d("2026-05-19"), 408.0),
                     ),
                     fetchedAt = d("2026-05-19"),
+                    histFrom = d("2026-05-15"),
                 ),
             ),
         )
@@ -638,8 +647,8 @@ class QuotesTest {
         val after = series.at(d("2026-05-20"))!!.first
         assertTrue("cliff left in the series: $before then $after", after / before > 0.9)
         assertTrue("the restatement must be named: ${out.warnings}", out.warnings.any { "restated" in it })
-        // The incremental window first, then the deep one it was rebuilt from.
-        assertEquals(listOf(d("2026-05-19"), d("2026-05-15")), provider.from)
+        // The incremental window (n - 2 = 05-18) first, then the deep one it was rebuilt from.
+        assertEquals(listOf(d("2026-05-18"), d("2026-05-15")), provider.from)
     }
 
     /**
@@ -663,6 +672,7 @@ class QuotesTest {
                 "aa" to PriceSeries(
                     listOf(PricePoint(d("2026-05-18"), 404.0), PricePoint(d("2026-05-19"), 408.0)),
                     fetchedAt = d("2026-05-19"),
+                    histFrom = d("2026-05-18"),
                 ),
             ),
         )
@@ -705,20 +715,25 @@ class QuotesTest {
         val existing = MarketData(
             prices = mapOf(
                 "vod" to PriceSeries(
-                    listOf(PricePoint(d("2026-05-18"), 12300.0), PricePoint(d("2026-05-19"), 12345.0)),
+                    listOf(
+                        PricePoint(d("2026-05-15"), 12250.0),
+                        PricePoint(d("2026-05-18"), 12300.0),
+                        PricePoint(d("2026-05-19"), 12345.0),
+                    ),
                     fetchedAt = d("2026-05-19"),
+                    histFrom = d("2026-05-15"),
                 ),
             ),
         )
 
         val out = Quotes.refreshDetailed(
-            gbpBook, existing, from = d("2026-05-18"), now = d("2026-05-20"),
+            gbpBook, existing, from = d("2026-05-15"), now = d("2026-05-20"),
             multi = MultiSource(listOf(provider)), yahoo = yahoo(),
         )
 
         assertEquals(listOf(123.0, 123.45, 124.0), out.market.prices["vod"]!!.points.map { it.close })
         assertTrue("the rebuild must be named: ${out.warnings}", out.warnings.any { "restated" in it })
-        assertEquals(listOf(d("2026-05-19"), d("2026-05-18")), provider.from) // incremental, then deep
+        assertEquals(listOf(d("2026-05-18"), d("2026-05-15")), provider.from) // incremental (n - 2), then deep
     }
 
     /**
@@ -828,6 +843,7 @@ class QuotesTest {
                 "aa" to PriceSeries(
                     listOf(PricePoint(d("2026-05-18"), 404.0), PricePoint(d("2026-05-19"), 408.0)),
                     fetchedAt = d("2026-05-19"),
+                    histFrom = d("2026-05-15"),
                 ),
             ),
         )
@@ -877,6 +893,198 @@ class QuotesTest {
         assertNull(Quotes.splitRatioFor(6.55957)) // the franc/euro redenomination
         assertNull(Quotes.splitRatioFor(1.09))
         assertNull(Quotes.splitRatioFor(0.0))
+    }
+
+    // --- Go refresh model parity: same-day skip, histFrom guard, n - 2 incremental, weekend FX floor ---
+
+    @Test fun sameDayRefreshSkipsDailyProxyAndFxAndOnlyRunsSpotBatch() {
+        val ddogBook = Book(
+            accounts = mapOf("cto" to Account("cto", "CTO", "EUR", TaxRule.None)),
+            assets = mapOf(
+                "aa" to Asset("aa", AssetKind.SECURITY, "Alpha", ticker = "AA", ccy = "USD"),
+                "ddog" to Asset("ddog", AssetKind.SECURITY, "Datadog C", ticker = "ERES_DATADOG", ccy = "EUR"),
+            ),
+        )
+        val days = listOf(d("2026-08-17"), d("2026-08-18"), d("2026-08-19"), d("2026-08-20"))
+        val closes = listOf(100.0, 102.0, 104.0, 106.0)
+        val opens = listOf(99.0, 101.0, 103.0, 105.0)
+        val provider = BySymbolProvider(
+            mapOf(
+                "AA" to DailyData("USD", listOf(PricePoint(d("2026-08-19"), 50.0), PricePoint(d("2026-08-20"), 51.0))),
+                "ERES_DATADOG" to DailyData("EUR", listOf(PricePoint(days[0], 50.0), PricePoint(days[1], 51.0))),
+                "DDOG" to DailyData(
+                    "USD",
+                    days.mapIndexed { i, day -> PricePoint(day, closes[i]) },
+                    openFactors = days.mapIndexed { i, day -> PricePoint(day, opens[i] / closes[i]) },
+                ),
+            ),
+        )
+        val y = yahoo()
+        val now = d("2026-08-20")
+        val first = Quotes.refresh(
+            ddogBook, MarketData(), from = d("2026-01-01"), now = now,
+            multi = MultiSource(listOf(provider)), yahoo = y,
+        )
+        assertEquals(listOf("AA", "ERES_DATADOG", "DDOG"), provider.seen)
+        while (server.takeRequest(1, java.util.concurrent.TimeUnit.MILLISECONDS) != null) {}
+        provider.seen.clear()
+
+        // Second refresh on the same day: live spot moves AA to 55 and DDOG to 110.
+        quoteBody = """{"quoteResponse":{"result":[
+          {"symbol":"AA","currency":"USD","regularMarketPrice":55.0,"regularMarketTime":1787241600},
+          {"symbol":"DDOG","currency":"USD","regularMarketPrice":110.0,"regularMarketTime":1787241600},
+          {"symbol":"EURUSD=X","currency":"USD","regularMarketPrice":1.085,"regularMarketTime":1787241600}]}}"""
+        val second = Quotes.refresh(
+            ddogBook, first, from = d("2026-01-01"), now = now,
+            multi = MultiSource(listOf(provider)), yahoo = y,
+        )
+
+        // Zero daily asset/proxy calls; zero FX chart calls; only the single batched quote call.
+        assertTrue("expected 0 daily calls on same-day refresh, got ${provider.seen}", provider.seen.isEmpty())
+        val reqs = generateSequence { server.takeRequest(1, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            .map { it.path }.toList()
+        assertTrue("expected 0 FX chart calls, got $reqs", reqs.none { "/v8/finance/chart" in it })
+        assertEquals("expected exactly 1 batched quote call, got $reqs", 1, reqs.count { "/v7/finance/quote" in it })
+
+        // Spot updates landed AND the open-anchored FCPE kept its exact open anchor from cached proxyOpens.
+        assertEquals(55.0, second.prices["aa"]!!.points.last().close, 0.0)
+        assertEquals(51.0 * 104.0 / 101.0, second.prices["ddog"]!!.points[2].close, 1e-9)
+        assertEquals(51.0 * 110.0 / 101.0, second.prices["ddog"]!!.points.last().close, 1e-9)
+    }
+
+    @Test fun histFromPreventsPermanentRefetchOnWeekendFloorOrYoungListing() {
+        val provider = FakeProvider(
+            DailyData(
+                "USD",
+                listOf(PricePoint(d("2026-03-02"), 100.0), PricePoint(d("2026-06-01"), 108.0), PricePoint(d("2026-06-02"), 110.0)),
+            ),
+        )
+        val floor = d("2024-12-07") // Saturday
+        val first = Quotes.refresh(
+            book(), MarketData(), from = floor, now = d("2026-06-02"),
+            multi = MultiSource(listOf(provider)), yahoo = yahoo(),
+        )
+        assertEquals(floor, first.prices["aa"]!!.histFrom)
+        assertEquals(listOf(floor), provider.from)
+
+        provider.from.clear()
+        Quotes.refresh(
+            book(), first, from = floor.plusDays(1), now = d("2026-06-03"),
+            multi = MultiSource(listOf(provider)), yahoo = yahoo(),
+        )
+        assertEquals(listOf(d("2026-06-01")), provider.from)
+    }
+
+    @Test fun weekendFxFloorDoesNotRefetchFullHistoryEveryDay() {
+        val b = book().copy(
+            txs = mapOf(
+                "t1" to Tx("t1", d("2020-01-11"), "cto", null, TxKind.deposit, BigDecimal.ZERO, Money(BigDecimal("100"), "EUR")),
+            ),
+        )
+        val provider = FakeProvider(DailyData("USD", listOf(PricePoint(d("2026-06-02"), 100.0))))
+        val y = yahoo()
+        val first = Quotes.refresh(
+            b, MarketData(), from = d("2024-06-02"), now = d("2026-06-02"),
+            multi = MultiSource(listOf(provider)), yahoo = y,
+        )
+        assertEquals(d("2020-01-04"), first.fx["EUR"]!!.histFrom)
+        while (server.takeRequest(1, java.util.concurrent.TimeUnit.MILLISECONDS) != null) {}
+
+        Quotes.refresh(
+            b, first, from = d("2024-06-03"), now = d("2026-06-03"),
+            multi = MultiSource(listOf(provider)), yahoo = y,
+        )
+        val fxReqs = generateSequence { server.takeRequest(1, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            .map { it.path }.filter { "EURUSD=X" in it }.toList()
+        val lastCachedFx = first.fx["EUR"]!!.points.last().date
+        assertEquals(d("2024-01-12"), lastCachedFx) // Monday midnight London cross bar -> Friday close (Go D55)
+        val incrementalEpoch = lastCachedFx.atStartOfDay(java.time.ZoneOffset.UTC).toEpochSecond()
+        assertTrue("expected incremental FX period1=$incrementalEpoch, got $fxReqs", fxReqs.any { "period1=$incrementalEpoch" in it })
+    }
+
+    @Test fun legacyCacheWithoutHistFromBackfillsOnceThenSkipsSameDay() {
+        val provider = FakeProvider(DailyData("USD", listOf(PricePoint(d("2026-06-02"), 105.0))))
+        val legacy = MarketData(
+            prices = mapOf(
+                "aa" to PriceSeries(
+                    listOf(PricePoint(d("2026-06-01"), 100.0)),
+                    fetchedAt = d("2026-06-03"),
+                    histFrom = null,
+                ),
+            ),
+        )
+        val first = Quotes.refresh(
+            book(), legacy, from = d("2026-01-01"), now = d("2026-06-03"),
+            multi = MultiSource(listOf(provider)), yahoo = yahoo(),
+        )
+        assertEquals(listOf(d("2026-01-01")), provider.from)
+        assertEquals(d("2026-01-01"), first.prices["aa"]!!.histFrom)
+
+        provider.from.clear()
+        Quotes.refresh(
+            book(), first, from = d("2026-01-01"), now = d("2026-06-03"),
+            multi = MultiSource(listOf(provider)), yahoo = yahoo(),
+        )
+        assertTrue("expected 0 daily calls after backfill, got ${provider.from}", provider.from.isEmpty())
+    }
+
+    @Test fun intradaySpotMoveBeyondTwoPercentDoesNotTriggerFalseRestatement() {
+        val provider = RestatingProvider(
+            listOf(
+                PricePoint(d("2026-05-18"), 100.0),
+                PricePoint(d("2026-05-19"), 101.0),
+                PricePoint(d("2026-05-20"), 110.0),
+                PricePoint(d("2026-05-21"), 111.0),
+            ),
+        )
+        val existing = MarketData(
+            prices = mapOf(
+                "aa" to PriceSeries(
+                    listOf(
+                        PricePoint(d("2026-05-18"), 100.0),
+                        PricePoint(d("2026-05-19"), 101.0),
+                        PricePoint(d("2026-05-20"), 105.0),
+                    ),
+                    fetchedAt = d("2026-05-20"),
+                    histFrom = d("2026-05-18"),
+                ),
+            ),
+        )
+        val out = Quotes.refreshDetailed(
+            book(), existing, from = d("2026-05-18"), now = d("2026-05-21"),
+            multi = MultiSource(listOf(provider)), yahoo = yahoo(),
+        )
+        assertTrue("no false restatement warning expected: ${out.warnings}", out.warnings.isEmpty())
+        assertEquals("only one incremental fetch from n - 2", listOf(d("2026-05-19")), provider.from)
+        assertEquals(listOf(100.0, 101.0, 110.0, 111.0), out.market.prices["aa"]!!.points.map { it.close })
+    }
+
+    @Test fun priceHistoryFloorReachesTenYearsOrWeekBeforeFirstTx() {
+        val now = d("2026-06-03")
+        val defaultFloor = now.minusYears(Quotes.PRICE_HISTORY_YEARS)
+        assertEquals(defaultFloor, Quotes.priceHistoryFloor(book(), "aa", defaultFloor))
+
+        val oldBook = book().copy(
+            txs = mapOf(
+                "t1" to Tx("t1", d("2012-03-10"), "cto", "aa", TxKind.buy, BigDecimal.ONE, Money(BigDecimal("100"), "USD")),
+            ),
+        )
+        assertEquals(d("2012-03-03"), Quotes.priceHistoryFloor(oldBook, "aa", defaultFloor))
+    }
+
+    @Test fun spotPassDoesNotStampFetchedAtWhenDailyFailed() {
+        val down = object : Provider {
+            override val name = "down"
+            override fun daily(ref: Ref, from: LocalDate): DailyData? = null
+        }
+        quoteBody = """{"quoteResponse":{"result":[
+          {"symbol":"AA","currency":"USD","regularMarketPrice":80.0,"regularMarketTime":1780507800}]}}"""
+        val out = Quotes.refresh(
+            book(), MarketData(), from = d("2026-01-01"), now = d("2026-06-03"),
+            multi = MultiSource(listOf(down)), yahoo = yahoo(),
+        )
+        assertEquals(listOf(80.0), out.prices["aa"]!!.points.map { it.close })
+        assertNull("spot must not stamp fetchedAt so daily still runs on next refresh", out.prices["aa"]!!.fetchedAt)
     }
 
 }

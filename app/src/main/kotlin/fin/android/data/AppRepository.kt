@@ -149,7 +149,7 @@ class AppRepository(
         reconcileMarket(l.book)
         val warnings = runCatching {
             val cfg = container.loadConfig()
-            val from = LocalDate.now(clock).minusYears(2)
+            val from = LocalDate.now(clock).minusYears(Quotes.PRICE_HISTORY_YEARS)
             // The two modes differ in what they REPORT, never in what they store: the extended pass
             // returns the very same market data, plus the off-hours prints to show.
             val refreshed = Quotes.refreshDetailed(

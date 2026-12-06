@@ -284,13 +284,17 @@ Each of these cost real debugging once. Symptom, cause, what to do.
 - **A nowcast for a fund is off by about a day's move.** A NAV is struck on a particular print, not
   always on a close. A fund carrying `NavAnchor.OPEN` divides by the proxy's OPEN of the last NAV's
   day, which reaches the estimate as the session's open-to-close RATIO (`DailyData.openFactors`, read
-  off the Yahoo chart payload's `open` column, held for one pass, stored nowhere). Every failure mode
+  off the Yahoo chart payload's `open` column and cached as raw proxy input in `MarketData.proxyOpens`,
+  mirroring Go's `ProxyQuotes.Opens`; estimates themselves are still never stored). Every failure mode
   falls back on the close and none is an error: no `open` column, a day the proxy did not trade, a
   failed fetch. An ESTIMATED anchor day keeps the close it was built from, and a nowcast never
   overwrites a published NAV.
 - **A permanent cliff appears in the chart, the TWR or the valuation.** A source restated its
   history (a share split, a currency redenomination, a class merge) and the incremental fetch
-  (`Quotes.fetchFrom` resumes at the last cached close) glued the old scale in front of the new one.
+  (`Quotes.priceFetchFrom` resumes at the point before the last cached close, `n - 2`, once
+  `histFrom` reaches the 10-year / earliest-tx floor; daily/FX/proxy passes already fetched today
+  are skipped and intraday refreshes run the batched spot pass alone, mirroring Go `refresh.go`) glued
+  the old scale in front of the new one.
   The overlap day is the canary: more than 2 % from the cached close and the series is dropped and
   refetched from the floor, with a warning (`Refresh.warnings` -> snackbar) asking for the ledger
   quantities to be checked, since a split moves the position too. When the measured factor matches a

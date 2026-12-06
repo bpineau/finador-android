@@ -28,13 +28,25 @@ class CacheSidecarTest {
                 listOf(PricePoint(d("2024-01-20"), 450.0), PricePoint(d("2024-01-22"), 455.5)),
                 fetchedAt = d("2024-01-23"),
                 quote = "CW8.PA|FR0000000000|EUR",
+                histFrom = d("2016-01-23"),
             ),
         ),
         fx = mapOf(
-            "EUR" to PriceSeries(listOf(PricePoint(d("2024-01-20"), 1.08)), fetchedAt = d("2024-01-21")),
+            "EUR" to PriceSeries(
+                listOf(PricePoint(d("2024-01-20"), 1.08)),
+                fetchedAt = d("2024-01-21"),
+                histFrom = d("2016-01-21"),
+            ),
         ),
         dividends = mapOf(
             "asset-1" to listOf(DividendEvent(d("2024-03-10"), 1.25)),
+        ),
+        proxyOpens = mapOf(
+            "DDOG" to PriceSeries(
+                listOf(PricePoint(d("2024-01-20"), 0.98)),
+                fetchedAt = d("2024-01-21"),
+                histFrom = d("2024-01-06"),
+            ),
         ),
     )
 
@@ -94,6 +106,23 @@ class CacheSidecarTest {
         val nonce = ByteArray(AesGcm.NONCE_LEN) { 7 }
         f.writeBytes(magic + nonce + AesGcm.seal(keyCache, nonce, gz.toByteArray(), magic))
         assertNull(CacheSidecar.read(f, keyCache))
+    }
+
+    @Test fun legacyFincache3WithoutHistFromOrProxyOpensStillReads() {
+        val f = tmp.newFile("legacy-v3.cache")
+        val magic = "FINCACHE3".toByteArray(Charsets.US_ASCII)
+        val jsonBytes = """{"prices":{"asset-1":{"points":[{"d":"2024-01-20","c":450.0}],"fetchedAt":"2024-01-23"}}}"""
+            .toByteArray(Charsets.UTF_8)
+        val gz = ByteArrayOutputStream()
+        GZIPOutputStream(gz).use { it.write(jsonBytes) }
+        val nonce = ByteArray(AesGcm.NONCE_LEN) { 3 }
+        f.writeBytes(magic + nonce + AesGcm.seal(keyCache, nonce, gz.toByteArray(), magic))
+        val back = CacheSidecar.read(f, keyCache)!!
+        val s = back.prices["asset-1"]!!
+        assertEquals(listOf(PricePoint(d("2024-01-20"), 450.0)), s.points)
+        assertEquals(d("2024-01-23"), s.fetchedAt)
+        assertNull(s.histFrom)
+        assertTrue(back.proxyOpens.isEmpty())
     }
 
     @Test fun garbageReturnsNull() {

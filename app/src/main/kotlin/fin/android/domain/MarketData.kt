@@ -19,6 +19,10 @@ data class PricePoint(val date: LocalDate, val close: Double)
  * is recomputed at every refresh and NEVER stored: [withoutEstimates] is the door every persisting
  * consumer walks through, and the cache sidecar walks through it for all of them.
  *
+ * [histFrom] is the earliest date a fetch has ever been requested from (not the earliest returned
+ * point: a young listing or a weekend/holiday floor starts later). It lets incremental refreshes
+ * back-fill deep history once without re-downloading it on every run (mirrors Go `PriceSeries.HistFrom`).
+ *
  * [quote] is the instrument the series was fetched for ([Asset.quoteKey]). An asset whose ticker,
  * ISIN or currency changed since, here or on another device, no longer owns these numbers: the
  * refresh drops them. Null in a cache written before the field existed (adopted at the next fetch).
@@ -29,6 +33,7 @@ data class PriceSeries(
     val estimatedFrom: LocalDate? = null,
     val estimateProxy: String? = null,
     val quote: String? = null,
+    val histFrom: LocalDate? = null,
 ) {
     /** The last close at or before [d] (forward-fill), with its date; null if none or empty. */
     fun at(d: LocalDate): Pair<Double, LocalDate>? {
@@ -78,13 +83,15 @@ data class DividendEvent(val exDate: LocalDate, val amount: Double)
 /**
  * The cached public market state. It lives inside the encrypted sidecar: the list of held tickers is
  * sensitive metadata. Everything here is refetchable - losing it costs one refresh, never user data.
- * Maps are keyed by asset id ([prices], [dividends]) or currency ([fx]); `fx[C]` is the value of one
- * unit of currency C in USD.
+ * Maps are keyed by asset id ([prices], [dividends]), currency ([fx]; `fx[C]` is the value of one
+ * unit of currency C in USD), or proxy symbol ([proxyOpens]: raw open-to-close ratios for
+ * open-anchored nowcast proxies, mirroring Go `ProxyQuotes.Opens`; estimates themselves are never stored).
  */
 data class MarketData(
     val prices: Map<String, PriceSeries> = emptyMap(),
     val fx: Map<String, PriceSeries> = emptyMap(),
     val dividends: Map<String, List<DividendEvent>> = emptyMap(),
+    val proxyOpens: Map<String, PriceSeries> = emptyMap(),
 ) {
     /** Asset ids whose cached instrument no longer matches the book, including a known edit. */
     fun invalidatedAssets(book: Book, previous: Book? = null): Set<String> {
