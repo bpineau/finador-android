@@ -219,6 +219,32 @@ class QuotesTest {
         assertEquals(d("2026-06-01"), out.prices["aa"]!!.fetchedAt)
     }
 
+    /**
+     * When Yahoo answers a bare ticker with a US listing in USD (e.g. MTH vs the EUR UCITS bond
+     * ETF LU1686832194), MultiSource must fall through to the ISIN provider in the declared
+     * currency rather than letting the off-currency Yahoo hit drop the asset.
+     */
+    @Test fun collidingBareTickerFallsThroughToDeclaredCurrencyProvider() {
+        val euBook = Book(
+            accounts = mapOf("cto" to Account("cto", "CTO Meridia", "EUR", TaxRule.None)),
+            assets = mapOf(
+                "mth" to Asset("mth", AssetKind.SECURITY, "Euro Bond 25+Y", ticker = "MTH", isin = "LU1686832194", ccy = "EUR"),
+            ),
+        )
+        val yahooUs = FakeProvider(
+            DailyData(currency = "USD", closes = listOf(PricePoint(d("2026-06-02"), 75.0))),
+        )
+        val ftEur = FakeProvider(
+            DailyData(currency = "EUR", closes = listOf(PricePoint(d("2026-06-02"), 86.25))),
+        )
+        val out = Quotes.refresh(
+            euBook, null, from = d("2026-01-01"), now = d("2026-06-03"),
+            referenceCcy = "EUR", multi = MultiSource(listOf(yahooUs, ftEur)), yahoo = yahoo(),
+        )
+        assertEquals(listOf(86.25), out.prices["mth"]!!.points.map { it.close })
+        assertEquals(d("2026-06-03"), out.prices["mth"]!!.fetchedAt)
+    }
+
     @Test fun refreshedDividendOverwritesSameExDate() {
         val provider = FakeProvider(
             DailyData(

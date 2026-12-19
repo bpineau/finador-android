@@ -17,14 +17,24 @@ class MultiSource(private val providers: List<Provider>) {
      * Each provider normalizes its own numbers; doing it again here is free (the call is
      * idempotent) and makes this the one door a provider added later cannot walk a pence price
      * through.
+     *
+     * When [expectedCurrency] is supplied, a provider answering in a different currency is skipped
+     * rather than short-circuiting the chain: a European ETF whose bare ticker collides with a US
+     * equity on Yahoo (for example MTH in EUR vs the US stock in USD) then falls through cleanly
+     * to the ISIN-based providers (Financial Times, Morningstar).
      */
-    fun daily(ref: Ref, from: LocalDate): DailyData? {
+    fun daily(ref: Ref, from: LocalDate, expectedCurrency: String? = null): DailyData? {
         for (p in providers) {
             if (!p.accepts(ref)) continue
             // Serialize calls per provider instance so cross-host parallelism never sends
             // concurrent requests to the same host (including on fallback) and keeps test fakes safe.
             val d = synchronized(p) { p.daily(ref, from) }
-            if (d != null && d.closes.isNotEmpty()) return Units.normalize(d)
+            if (d == null || d.closes.isEmpty()) continue
+            val norm = Units.normalize(d)
+            if (expectedCurrency != null && norm.currency != null && !Units.same(norm.currency, expectedCurrency)) {
+                continue
+            }
+            return norm
         }
         return null
     }

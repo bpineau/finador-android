@@ -47,6 +47,24 @@ class MultiSourceTest {
         assertNull(MultiSource(listOf(a, b)).daily(ref, from))
     }
 
+    @Test fun offCurrencyFallsThroughWhenExpectedCurrencySet() {
+        val yahooWrongCcy = Fake("yahoo", nonEmpty("USD"))
+        val ftMatchingCcy = Fake("ft", nonEmpty("EUR"))
+        val out = MultiSource(listOf(yahooWrongCcy, ftMatchingCcy))
+            .daily(Ref(symbol = "MTH", isin = "LU1686832194"), from, expectedCurrency = "EUR")
+        assertEquals("EUR", out!!.currency)
+        assertEquals(true, yahooWrongCcy.called && ftMatchingCcy.called)
+    }
+
+    @Test fun offCurrencySubUnitStillMatchesExpectedCurrency() {
+        val yahooPence = Fake("yahoo", DailyData("GBp", listOf(PricePoint(LocalDate.parse("2024-01-02"), 12345.0))))
+        val ft = Fake("ft", nonEmpty("GBP"))
+        val out = MultiSource(listOf(yahooPence, ft)).daily(ref, from, expectedCurrency = "GBP")
+        assertEquals("GBP", out!!.currency)
+        assertEquals(123.45, out.closes.single().close, 0.0)
+        assertEquals(false, ft.called)
+    }
+
     @Test fun defaultBuildsYahooFtMorningstar() {
         // The default factory wires the standard chain; just assert it constructs.
         MultiSource.default()

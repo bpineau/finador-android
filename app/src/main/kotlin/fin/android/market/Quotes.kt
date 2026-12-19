@@ -295,7 +295,7 @@ object Quotes {
                     }
                     .minOrNull()
                 val start = earliestNav?.minusDays(PROXY_LOOKBACK_DAYS) ?: now.minusDays(2 * PROXY_LOOKBACK_DAYS)
-                out[fund.proxy] = start to multi.daily(Ref(fund.proxy, null), start)
+                out[fund.proxy] = start to multi.daily(Ref(fund.proxy, null), start, expectedCurrency = fund.proxyCcy)
             }
             return out
         }
@@ -516,7 +516,8 @@ object Quotes {
         val asset = plan.asset
         var cached = plan.cached
         var reqFrom = plan.reqFrom
-        var daily = multi.daily(Ref(asset.ticker, asset.isin), reqFrom) ?: return AssetFetchOutcome.Ignored
+        var daily = multi.daily(Ref(asset.ticker, asset.isin), reqFrom, expectedCurrency = asset.ccy)
+            ?: return AssetFetchOutcome.Ignored
         // The declared currency is the contract here exactly as it is on the spot pass below: a
         // series served in another currency (an FT twin listing) would be merged into a series
         // the valuation reads as the declared one, and persisted. Skipping leaves `fetchedAt`
@@ -537,7 +538,7 @@ object Quotes {
         val restatement = restated(cached, daily.closes)
         if (restatement != null) {
             val label = asset.ticker ?: asset.isin ?: asset.name
-            val full = multi.daily(Ref(asset.ticker, asset.isin), plan.floor)
+            val full = multi.daily(Ref(asset.ticker, asset.isin), plan.floor, expectedCurrency = asset.ccy)
             if (full == null || !Units.same(full.currency, asset.ccy)) {
                 return AssetFetchOutcome.FailedRestatement(
                     "$label: the source restated its history (split or redenomination) " +
