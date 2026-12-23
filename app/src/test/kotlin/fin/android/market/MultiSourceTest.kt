@@ -65,8 +65,8 @@ class MultiSourceTest {
         assertEquals(false, ft.called)
     }
 
-    @Test fun defaultBuildsYahooFtMorningstar() {
-        // The default factory wires the standard chain; just assert it constructs.
+    @Test fun defaultBuildsAirfundYahooFt() {
+        // The default factory wires the active chain (Morningstar is disabled by default).
         MultiSource.default()
     }
 }

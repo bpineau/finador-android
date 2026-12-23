@@ -262,8 +262,10 @@ Unofficial providers can change payloads or hosts independently of Android. Keep
 behind Source and preserve fallbacks. Value/parsing changes start in the Go reference and are
 mirrored with parity tests.
 
-Morningstar uses lt.morningstar.com after its former regional host stopped resolving. Its public
-view token serves screener and timeseries requests. The security-id suffix is part of the API
-tuple; omitting it can produce an empty successful response. Preserve padded currency/sub-unit
+Morningstar uses lt.morningstar.com after its former regional host stopped resolving. Its former
+public view token (`ok91jeenoo`) was revoked in 2026-12 (HTTP 401 / StatusCode 102), so the
+provider stays in-tree with its hermetic tests but is omitted from the default chain and from
+`LiveProbe` until a replacement public view token is found. The security-id suffix is part of the
+API tuple; omitting it can produce an empty successful response. Preserve padded currency/sub-unit
 spelling until Units normalizes values. Search both fund universes and prefer exact ISIN matches.
 Concrete protocol details belong in the provider source and its hermetic tests.

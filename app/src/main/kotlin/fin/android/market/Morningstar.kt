@@ -26,10 +26,11 @@ import java.time.ZoneOffset
  *
  * 1. **The host moved.** This provider used to call `tools.morningstar.fr`, whose name stopped
  *    resolving in 2026 (its CNAME target lost its address record, for everyone). `lt.morningstar.com`
- *    is what the Go reference uses and what answers today.
- * 2. **One view token serves both calls.** [TOKEN], the one embedded in the public chart pages,
- *    is accepted by the screener too. The screener once had its own (`klr5zyak8x`), which answers
- *    401 since Morningstar retired the national sites that embedded it: do not bring it back.
+ *    is what the Go reference uses.
+ * 2. **Currently disabled by default.** The public chart token ([TOKEN], `ok91jeenoo`) was revoked
+ *    with HTTP 401 (StatusCode 102) in 2026-12; `klr5zyak8x` had already been retired earlier.
+ *    [MultiSource.default] and `AppRepository` omit [Morningstar] by default until a replacement
+ *    public view token is found, while this class and its hermetic tests stay in-tree.
  * 3. **The id carries a suffix.** The timeseries service reads its `id` as a bracket-separated
  *    tuple and answers an EMPTY array, with HTTP 200, for a bare exchange-traded id. Only the
  *    presence of the two trailing fields matters, not their content, and appending [ID_SUFFIX] to
@@ -146,7 +147,7 @@ class Morningstar(
     )
 
     companion object {
-        /** The view id embedded in Morningstar's public chart pages; stable for years, serves both calls. */
+        /** Revoked public view token kept for reference; provider is omitted from default chains. */
         private const val TOKEN = "ok91jeenoo"
 
         /** Open-end funds and exchange-traded ones, searched together. */

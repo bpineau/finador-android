@@ -14,7 +14,6 @@ import fin.android.market.Airfund
 import fin.android.market.CacheSidecar
 import fin.android.market.Ft
 import fin.android.market.FxRates
-import fin.android.market.Morningstar
 import fin.android.market.MultiSource
 import fin.android.market.Quotes
 import fin.android.market.Yahoo
@@ -57,7 +56,7 @@ class AppRepository(
     private val container: AppContainer,
     private val clock: Clock = Clock.systemDefaultZone(),
     private val yahoo: Yahoo = Yahoo(),
-    private val sources: MultiSource = MultiSource(listOf(Airfund(), yahoo, Ft(), Morningstar())),
+    private val sources: MultiSource = MultiSource(listOf(Airfund(), yahoo, Ft())),
 ) {
     private val _state = MutableStateFlow<AppState>(AppState.Loading)
     val state: StateFlow<AppState> = _state.asStateFlow()

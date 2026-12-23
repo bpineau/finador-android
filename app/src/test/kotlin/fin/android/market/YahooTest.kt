@@ -48,7 +48,7 @@ class YahooTest {
         val req = server.takeRequest()
         assertTrue(req.path.startsWith("/v8/finance/chart/SPY?"))
         assertTrue(req.path.contains("interval=1d"))
-        assertTrue(req.path.contains("events=div"))
+        assertTrue(req.path.contains("events=div,split"))
         assertEquals(Http.USER_AGENT, req.getHeader("User-Agent"))
     }
 
@@ -494,5 +494,138 @@ class YahooTest {
             serveQuotes(fixture)
             assertEquals(want, yahoo().quotes(listOf(symbol), extendedHours = true)[symbol]!!.offHours)
         }
+    }
+
+    // --- Open-window null bar recovery (parity with pofo pkg/marketdata/yahoo.go). ---
+
+    @Test fun trailingNullCloseRecoveredFromRegularMarketPrice() {
+        val ts21 = ZonedDateTime.of(2026, 12, 21, 9, 0, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val ts22 = ZonedDateTime.of(2026, 12, 22, 9, 0, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val rm22 = ZonedDateTime.of(2026, 12, 22, 17, 36, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val body = """
+            {"chart":{"result":[{
+              "meta":{"currency":"EUR","exchangeTimezoneName":"Europe/Berlin",
+                "regularMarketPrice":187.48,"regularMarketTime":$rm22},
+              "timestamp":[$ts21,$ts22],
+              "indicators":{"quote":[{"close":[190.16,null],"open":[189.0,185.6052]}]}
+            }],"error":null}}
+        """.trimIndent()
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody(body))
+
+        val data = yahoo().daily(Ref(symbol = "SAP.DE", isin = null), LocalDate.parse("2026-12-01"))!!
+        assertEquals(
+            listOf(LocalDate.parse("2026-12-21"), LocalDate.parse("2026-12-22")),
+            data.closes.map { it.date },
+        )
+        assertEquals(187.48, data.closes[1].close, 1e-9)
+        assertEquals(2, data.openFactors.size)
+        assertEquals(185.6052 / 187.48, data.openFactors[1].close, 1e-9)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun penultimateAndLastNullAtOpenRecoveredFromRegularMarketPriceWithoutExtraCall() {
+        val ts21 = ZonedDateTime.of(2026, 12, 21, 9, 0, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val ts22 = ZonedDateTime.of(2026, 12, 22, 9, 0, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val ts23 = ZonedDateTime.of(2026, 12, 23, 9, 0, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val rm22 = ZonedDateTime.of(2026, 12, 22, 17, 36, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val body = """
+            {"chart":{"result":[{
+              "meta":{"currency":"EUR","exchangeTimezoneName":"Europe/Berlin",
+                "regularMarketPrice":187.48,"regularMarketTime":$rm22},
+              "timestamp":[$ts21,$ts22,$ts23],
+              "indicators":{"quote":[{"close":[190.16,null,null]}]}
+            }],"error":null}}
+        """.trimIndent()
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody(body))
+
+        val data = yahoo().daily(Ref(symbol = "SAP.DE", isin = null), LocalDate.parse("2026-12-01"))!!
+        assertEquals(
+            listOf(LocalDate.parse("2026-12-21"), LocalDate.parse("2026-12-22")),
+            data.closes.map { it.date },
+        )
+        assertEquals(listOf(190.16, 187.48), data.closes.map { it.close })
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun penultimateNullAtOpenRecoveredFromRange1dAndNormalizedForGBp() {
+        val ts21 = ZonedDateTime.of(2026, 12, 21, 8, 0, 0, 0, ZoneId.of("Europe/London")).toEpochSecond()
+        val ts22 = ZonedDateTime.of(2026, 12, 22, 8, 0, 0, 0, ZoneId.of("Europe/London")).toEpochSecond()
+        val ts23 = ZonedDateTime.of(2026, 12, 23, 8, 0, 0, 0, ZoneId.of("Europe/London")).toEpochSecond()
+        val rm23 = ZonedDateTime.of(2026, 12, 23, 8, 30, 0, 0, ZoneId.of("Europe/London")).toEpochSecond()
+        val historyBody = """
+            {"chart":{"result":[{
+              "meta":{"currency":"GBp","exchangeTimezoneName":"Europe/London",
+                "regularMarketPrice":5071.0,"regularMarketTime":$rm23},
+              "timestamp":[$ts21,$ts22,$ts23],
+              "indicators":{"quote":[{"close":[5015.0,null,5071.0]}]}
+            }],"error":null}}
+        """.trimIndent()
+        val range1dBody = """
+            {"chart":{"result":[{
+              "meta":{"currency":"GBp","exchangeTimezoneName":"Europe/London",
+                "regularMarketPrice":5071.0,"regularMarketTime":$rm23,"chartPreviousClose":5067.0}
+            }],"error":null}}
+        """.trimIndent()
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody(historyBody))
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody(range1dBody))
+
+        val data = yahoo().daily(Ref(symbol = "ULVR.L", isin = null), LocalDate.parse("2026-12-01"))!!
+        assertEquals("GBP", data.currency)
+        assertEquals(
+            listOf(LocalDate.parse("2026-12-21"), LocalDate.parse("2026-12-22"), LocalDate.parse("2026-12-23")),
+            data.closes.map { it.date },
+        )
+        assertEquals(50.15, data.closes[0].close, 1e-9)
+        assertEquals(50.67, data.closes[1].close, 1e-9)
+        assertEquals(50.71, data.closes[2].close, 1e-9)
+        assertEquals(2, server.requestCount)
+        server.takeRequest()
+        val rangeReq = server.takeRequest()
+        assertTrue(rangeReq.path.contains("range=1d"))
+        assertTrue(rangeReq.path.contains("interval=1d"))
+    }
+
+    @Test fun penultimateNullNotBackfilledOnSplitOrPopulatedLastWithStaleRmTime() {
+        val ts21 = ZonedDateTime.of(2026, 12, 21, 9, 0, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val ts22 = ZonedDateTime.of(2026, 12, 22, 9, 0, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val ts23 = ZonedDateTime.of(2026, 12, 23, 9, 0, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val rm22 = ZonedDateTime.of(2026, 12, 22, 17, 36, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+        val rm23 = ZonedDateTime.of(2026, 12, 23, 9, 30, 0, 0, ZoneId.of("Europe/Berlin")).toEpochSecond()
+
+        // Split on lastDay: skip range=1d backfill altogether.
+        val splitBody = """
+            {"chart":{"result":[{
+              "meta":{"currency":"EUR","exchangeTimezoneName":"Europe/Berlin",
+                "regularMarketPrice":94.0,"regularMarketTime":$rm23},
+              "timestamp":[$ts21,$ts22,$ts23],
+              "events":{"splits":{"$ts23":{"date":$ts23}}},
+              "indicators":{"quote":[{"close":[95.0,null,94.0]}]}
+            }],"error":null}}
+        """.trimIndent()
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody(splitBody))
+        val splitData = yahoo().daily(Ref(symbol = "SAP.DE", isin = null), LocalDate.parse("2026-12-01"))!!
+        assertEquals(
+            listOf(LocalDate.parse("2026-12-21"), LocalDate.parse("2026-12-23")),
+            splitData.closes.map { it.date },
+        )
+        assertEquals(1, server.requestCount)
+
+        // Interior null at penDay while lastDay is already populated and rmTime is still on penDay:
+        // must not fill penDay from regularMarketPrice.
+        val interiorBody = """
+            {"chart":{"result":[{
+              "meta":{"currency":"EUR","exchangeTimezoneName":"Europe/Berlin",
+                "regularMarketPrice":187.48,"regularMarketTime":$rm22},
+              "timestamp":[$ts21,$ts22,$ts23],
+              "indicators":{"quote":[{"close":[190.16,null,188.0]}]}
+            }],"error":null}}
+        """.trimIndent()
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody(interiorBody))
+        val interiorData = yahoo().daily(Ref(symbol = "SAP.DE", isin = null), LocalDate.parse("2026-12-01"))!!
+        assertEquals(
+            listOf(LocalDate.parse("2026-12-21"), LocalDate.parse("2026-12-23")),
+            interiorData.closes.map { it.date },
+        )
+        assertEquals(2, server.requestCount)
     }
 }

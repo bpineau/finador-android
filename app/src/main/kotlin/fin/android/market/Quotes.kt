@@ -206,7 +206,7 @@ object Quotes {
         // spotTargets because no quote provider covers an FCPE: its live price is an estimate.
         val fundTargets = LinkedHashMap<String, AirfundFund>()
         // Daily fetch plans partitioned by primary host: Airfund, Yahoo (tickers + FX + proxies),
-        // and ISIN-only (FT / Morningstar). Within each host, calls stay strictly serial; across
+        // and ISIN-only (FT). Within each host, calls stay strictly serial; across
         // distinct hosts, lanes overlap so slow hosts hide behind each other.
         val airfundPlans = mutableListOf<AssetFetchPlan>()
         val yahooAssetPlans = mutableListOf<AssetFetchPlan>()

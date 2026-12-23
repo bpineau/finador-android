@@ -44,7 +44,7 @@ import javax.net.ssl.SSLSocketFactory
  */
 object LiveProbe {
 
-    /** A fund with a long public history, used as the ISIN vector for FT and Morningstar. */
+    /** A fund with a long public history, used as the ISIN vector for FT. */
     private const val FUND_ISIN = "LU0171310443"
 
     /**
@@ -64,7 +64,6 @@ object LiveProbe {
 
         reachable(log, "yahoo", "https://query1.finance.yahoo.com/v8/finance/chart/AAPL?range=5d&interval=1d")
         reachable(log, "ft", "https://markets.ft.com/data/funds/tearsheet/summary?s=$FUND_ISIN")
-        reachable(log, "morningstar", "https://lt.morningstar.com/api/rest.svc/timeseries_price/ok91jeenoo")
         reachable(log, "airfund", "https://core.communicate.airfund.io/")
 
         val yahoo = Yahoo()
@@ -92,9 +91,6 @@ object LiveProbe {
 
         val ft = Ft().daily(Ref(symbol = null, isin = FUND_ISIN), from)
         record("ft.daily $FUND_ISIN", plausible(ft), describe(ft))
-
-        val ms = Morningstar().daily(Ref(symbol = null, isin = FUND_ISIN), from)
-        record("morningstar.daily $FUND_ISIN", plausible(ms), describe(ms))
 
         // Airfund answers a POST with 201 and returns the whole history; `from` is ignored.
         // The bundled snapshot would answer too, so compare against the LIVE rows only.

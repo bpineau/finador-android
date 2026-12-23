@@ -46,9 +46,9 @@ class Yahoo(
         return Units.normalize(
             DailyData(
                 currency = r.meta?.currency,
-                closes = closesOf(r, VenueDay.barDay(symbol, r.meta?.exchangeTimezoneName)),
+                closes = closesOf(symbol, r, VenueDay.barDay(symbol, r.meta?.exchangeTimezoneName), zone),
                 dividends = dividends,
-                openFactors = openFactorsOf(r, zone),
+                openFactors = openFactorsOf(symbol, r, zone),
             ),
         )
     }
@@ -164,7 +164,10 @@ class Yahoo(
         // A cross bar is dated on the session whose close it holds ([VenueDay.crossDateOf]); the
         // sub-unit rescaling is here for form only, a cross never being quoted in one.
         val data = Units.normalize(
-            DailyData(currency = quoted, closes = closesOf(r, VenueDay.barDay(symbol, r.meta?.exchangeTimezoneName))),
+            DailyData(
+                currency = quoted,
+                closes = closesOf(symbol, r, VenueDay.barDay(symbol, r.meta?.exchangeTimezoneName), null),
+            ),
         )
         if (data.closes.isEmpty()) return null
         return PriceSeries(data.closes)
@@ -178,14 +181,30 @@ class Yahoo(
      * same rule as the live quotes' own `price <= 0` guard, and as [Converter]'s). [dayOf] dates a
      * bar's timestamp ([VenueDay.barDay]).
      */
-    private fun closesOf(r: ChartResponse.Result, dayOf: (Long) -> LocalDate): List<PricePoint> {
+    private fun closesOf(
+        symbol: String,
+        r: ChartResponse.Result,
+        dayOf: (Long) -> LocalDate,
+        zone: ZoneId?,
+    ): List<PricePoint> {
         val quoteCloses = r.indicators?.quote?.firstOrNull()?.close ?: return emptyList()
         val timestamps = r.timestamp ?: return emptyList()
+        val isCross = VenueDay.isCross(symbol)
         val closes = mutableListOf<PricePoint>()
         for (i in timestamps.indices) {
             if (i >= quoteCloses.size) break
-            val c = quoteCloses[i]?.takeIf { it > 0 } ?: continue // holiday, or no usable close
+            var c = quoteCloses[i]?.takeIf { it > 0 }
             val day = dayOf(timestamps[i])
+            // Pre-open / early-session Yahoo payloads can leave the trailing bar's close null while
+            // meta.regularMarketPrice already holds that same session's price.
+            if (c == null && i == timestamps.lastIndex && !isCross) {
+                val rmPrice = r.meta?.regularMarketPrice
+                val rmTime = r.meta?.regularMarketTime
+                if (rmPrice != null && rmPrice > 0 && rmTime != null && VenueDay.dateOf(rmTime, zone) == day) {
+                    c = rmPrice
+                }
+            }
+            if (c == null) continue // holiday, or no usable close
             // Yahoo sometimes repeats the running day; keep the latest value (mirrors Go).
             if (closes.isNotEmpty() && closes.last().date == day) {
                 closes[closes.size - 1] = PricePoint(day, c)
@@ -193,7 +212,43 @@ class Yahoo(
             }
             closes.add(PricePoint(day, c))
         }
-        // A cross bar dated one session back can fall behind the point before it; pofo sorts too.
+        // Right after a venue opens, Yahoo appends today's bar while leaving the prior session's
+        // penultimate bar null. Two states occur:
+        //   - before the first print arrives, both trailing bars are null and
+        //     meta.regularMarketTime is still on penDay (regularMarketPrice holds penDay's close,
+        //     zero extra requests);
+        //   - once trading prints arrive, regularMarketTime advances to lastDay and range=1d
+        //     meta.chartPreviousClose holds penDay's close.
+        // Both paths skip backfill when a split occurred on lastDay, because raw daily closes are
+        // split-adjusted while chartPreviousClose may not be. FX crosses are excluded.
+        val rmTime = r.meta?.regularMarketTime
+        if (!isCross && timestamps.size >= 2 && quoteCloses.size >= timestamps.size && rmTime != null) {
+            val pen = timestamps.size - 2
+            val last = timestamps.size - 1
+            val penClose = quoteCloses[pen]
+            if (penClose == null || penClose <= 0) {
+                val penDay = dayOf(timestamps[pen])
+                val lastDay = dayOf(timestamps[last])
+                val hasPen = closes.any { it.date == penDay }
+                val splitOnLast = r.events?.splits?.values?.any { VenueDay.dateOf(it.date, zone) == lastDay } == true
+                if (!hasPen && !splitOnLast && penDay.isBefore(lastDay)) {
+                    val rmDay = VenueDay.dateOf(rmTime, zone)
+                    val lastClose = quoteCloses[last]
+                    val lastDropped = lastClose == null || lastClose <= 0
+                    val rmPrice = r.meta.regularMarketPrice
+                    when {
+                        lastDropped && rmDay == penDay && rmPrice != null && rmPrice > 0 ->
+                            closes.add(PricePoint(penDay, rmPrice))
+                        rmDay == lastDay ->
+                            fetchPreviousClose(symbol, lastDay, zone)?.let { prev ->
+                                closes.add(PricePoint(penDay, prev))
+                            }
+                    }
+                }
+            }
+        }
+        // A cross bar dated one session back or a backfilled penultimate bar can fall out of order;
+        // pofo sorts too.
         closes.sortBy { it.date }
         return closes
     }
@@ -207,18 +262,26 @@ class Yahoo(
      * adjustment factor, both of which the division cancels, so the factor needs no currency
      * contract and no FX plumbing of its own.
      */
-    private fun openFactorsOf(r: ChartResponse.Result, zone: ZoneId?): List<PricePoint> {
+    private fun openFactorsOf(symbol: String, r: ChartResponse.Result, zone: ZoneId?): List<PricePoint> {
         val q = r.indicators?.quote?.firstOrNull() ?: return emptyList()
         val opens = q.open ?: return emptyList() // a payload without the column: nothing to read
         val closes = q.close ?: return emptyList()
         val timestamps = r.timestamp ?: return emptyList()
+        val isCross = VenueDay.isCross(symbol)
         val factors = mutableListOf<PricePoint>()
         for (i in timestamps.indices) {
             if (i >= opens.size || i >= closes.size) break
             val o = opens[i] ?: continue
-            val c = closes[i] ?: continue
-            if (o <= 0 || c <= 0) continue
+            var c = closes[i]?.takeIf { it > 0 }
             val day = VenueDay.dateOf(timestamps[i], zone)
+            if (c == null && i == timestamps.lastIndex && !isCross) {
+                val rmPrice = r.meta?.regularMarketPrice
+                val rmTime = r.meta?.regularMarketTime
+                if (rmPrice != null && rmPrice > 0 && rmTime != null && VenueDay.dateOf(rmTime, zone) == day) {
+                    c = rmPrice
+                }
+            }
+            if (o <= 0 || c == null) continue
             if (factors.isNotEmpty() && factors.last().date == day) {
                 factors[factors.size - 1] = PricePoint(day, o / c)
                 continue
@@ -226,6 +289,28 @@ class Yahoo(
             factors.add(PricePoint(day, o / c))
         }
         return factors
+    }
+
+    private fun fetchPreviousClose(symbol: String, wantDay: LocalDate, zone: ZoneId?): Double? {
+        val meta = chartRange1d(symbol)?.chart?.result?.firstOrNull()?.meta ?: return null
+        val rmTime = meta.regularMarketTime ?: return null
+        val prev = meta.chartPreviousClose ?: return null
+        if (prev <= 0 || VenueDay.dateOf(rmTime, zone) != wantDay) return null
+        return prev
+    }
+
+    private fun chartRange1d(symbol: String): ChartResponse? {
+        val url = Http.url(
+            "$baseUrl/v8/finance/chart/${Http.escapePath(symbol)}",
+            "range" to "1d",
+            "interval" to "1d",
+        )
+        val body = get(url) ?: return null
+        return try {
+            json.decodeFromString(ChartResponse.serializer(), body)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun chart(symbol: String, from: LocalDate): ChartResponse? {
@@ -236,7 +321,7 @@ class Yahoo(
             "period1" to period1.toString(),
             "period2" to period2.toString(),
             "interval" to "1d",
-            "events" to "div",
+            "events" to "div,split",
         )
         val body = get(url) ?: return null
         return try {
@@ -307,13 +392,25 @@ private data class ChartResponse(val chart: Chart) {
     )
 
     @Serializable
-    data class Meta(val currency: String? = null, val exchangeTimezoneName: String? = null)
+    data class Meta(
+        val currency: String? = null,
+        val exchangeTimezoneName: String? = null,
+        val regularMarketPrice: Double? = null,
+        val regularMarketTime: Long? = null,
+        val chartPreviousClose: Double? = null,
+    )
 
     @Serializable
-    data class Events(val dividends: Map<String, Dividend>? = null)
+    data class Events(
+        val dividends: Map<String, Dividend>? = null,
+        val splits: Map<String, Split>? = null,
+    )
 
     @Serializable
     data class Dividend(val amount: Double, val date: Long)
+
+    @Serializable
+    data class Split(val date: Long)
 
     @Serializable
     data class Indicators(val quote: List<Quote>? = null)
