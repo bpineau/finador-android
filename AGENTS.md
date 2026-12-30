@@ -400,8 +400,8 @@ Each of these cost real debugging once. Symptom, cause, what to do.
 - **A property bought in the ledger shows as worth 0, or owes no tax.** It must not (Go D58). A
   paid buy on or before its first estimate carries it at cost until that estimate, and that cost
   is its latent-tax basis, counted once in the envelope. Without a paid buy, the first estimate is
-  the acquisition. A property whose latest estimate at `at` is 0 is closed and contributes no basis
-  to its envelope (Go D61). `Valuer.propertyBasis`, `Valuer.accountBasis` and the series walker's
+  the acquisition. A property whose latest estimate at `at` is 0 is closed: it contributes no basis
+  to its envelope (Go D61) and has no line (Go D62). `Valuer.propertyBasis`, `Valuer.accountBasis` and the series walker's
   `opening` apply the same rules.
 - **A merge or save rewrote lines it should not have.** `Ledger.toBytes()` is diff-on-save: existing
   record lines are re-emitted verbatim, only new records are sealed and the trailer re-sealed.

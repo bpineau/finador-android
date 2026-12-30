@@ -526,6 +526,30 @@ class ValuatorTest {
         assertEquals(15.0, vBought.tax, tol)
     }
 
+    /**
+     * Mirrors value_test.go TestClosedPropertyHasNoLine (D62): a property closed at 0 has no
+     * line, like a sold security, but it is still listed the day before.
+     */
+    @Test fun closedPropertyHasNoLine() {
+        val book = Book(
+            accounts = mapOf("env" to Account("env", "Patrimoine", "EUR", TaxRule.Gains(BigDecimal("0.30")))),
+            assets = mapOf("prop" to Asset("prop", AssetKind.PROPERTY, "Ancien bien", ccy = "EUR")),
+            txs = listOf(
+                tx("2026-01-01", "env", "prop", TxKind.statement, amount = eur("200")),
+                tx("2026-02-01", "env", "prop", TxKind.statement, amount = eur("0")),
+            ).associateBy { it.id },
+            config = mapOf("currency" to "EUR"),
+        )
+        assertEquals(1, Valuator.value(book, MarketData(), at = d("2026-01-31")).positions.size)
+        for (byGroup in listOf(true, false)) {
+            val closed = Valuator.value(book, MarketData(), at = d("2026-02-01"), byGroup = byGroup)
+            assertTrue(closed.positions.isEmpty())
+            assertTrue(closed.lines.isEmpty())
+            assertEquals(0.0, closed.gross, tol)
+            assertEquals(0.0, closed.tax, tol)
+        }
+    }
+
     private fun propertyPurchaseBook(): Book {
         val accounts = mapOf("env" to Account("env", "Envelope", "EUR", TaxRule.Gains(BigDecimal("0.20"))))
         val assets = mapOf("property" to Asset("property", AssetKind.PROPERTY, "House", ccy = "EUR"))

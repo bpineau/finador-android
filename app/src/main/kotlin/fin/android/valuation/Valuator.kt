@@ -148,8 +148,10 @@ internal class Valuer(
             )
         }
 
-        // 2. properties, valued by their latest statement (at cost until the first one, D58).
+        // 2. properties, valued by their latest statement (at cost until the first one, D58). One
+        // closed at 0 is gone, as a sold security is (Go `heldProperties`, D62).
         for (p in propertyPairs()) {
+            if (propertyClosed(p.account.id, p.asset.id)) continue
             val gross = statementValue(p.account.id, p.asset)
             val tax = propertyTax(p.account, p.asset, gross)
             positions += Position(
@@ -289,7 +291,7 @@ internal class Valuer(
 
     private class PropertyPair(val account: Account, val asset: Asset)
 
-    /** Distinct (account, property) couples bought or declared by `at`, first-seen. */
+    /** Distinct (account, property) couples bought or declared by `at`, closed ones included, first-seen. */
     private fun propertyPairs(): List<PropertyPair> {
         val seen = HashSet<Pair<String, String?>>()
         val out = mutableListOf<PropertyPair>()
