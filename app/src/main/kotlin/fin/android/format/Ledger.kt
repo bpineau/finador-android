@@ -99,6 +99,8 @@ class Ledger internal constructor(
      */
     fun putAsset(asset: Asset): Ledger {
         AssetRules.checkRefs(book.assets.values, asset)
+        // Only a ticker being written is checked: an older ledger's stays editable.
+        if (asset.ticker != book.assets[asset.id]?.ticker) AssetRules.checkTicker(asset.ticker)
         val dto = AssetDto(
             id = asset.id,
             kind = asset.kind.wire,

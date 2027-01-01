@@ -372,6 +372,9 @@ Each of these cost real debugging once. Symptom, cause, what to do.
   `RemoteConfig.checkoutLayoutVersion` records completed migration and marks every newly selected
   configuration as current. Only a version-0 saved configuration can identify a legacy owner: an
   unknown or retained legacy copy must stay untouched across later selections, reloads and restarts.
+- **A fund is priced as its sibling share class.** A name was stored as its ticker and searched
+  for. A ticker is a market symbol or empty (Go D63): `Ledger.putAsset` refuses a new one holding
+  a space, and FT is asked by the ISIN alone when there is one.
 - **An edited asset still shows its old instrument's value.** Reconcile prices, dividends and
   off-hours prints before valuing a changed book, including a synced book and removal of identifiers.
   A known change of ticker, ISIN, currency or kind invalidates even a legacy unmarked cache. A failed

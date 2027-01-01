@@ -1276,4 +1276,8 @@ class QuotesTest {
         assertEquals(7, out.prices.size) // 6 assets + 1 proxy
     }
 
+    @Test fun aWarningNamesAnAssetWithoutTickerByItsName() {
+        val asset = Asset("f", AssetKind.SECURITY, "Fictive Fund", null, "LU0000000009", emptyList(), "EUR", null, null)
+        assertTrue(Quotes.instrumentChangedWarning(asset).startsWith("Fictive Fund:"))
+    }
 }

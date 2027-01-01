@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fin.android.data.AppState
 import fin.android.domain.AssetKind
+import fin.android.domain.AssetRules
 import java.math.BigDecimal
 
 private enum class KindOption(val label: String, val kind: AssetKind) {
@@ -156,7 +157,8 @@ fun AssetEditorScreen(vm: AppViewModel, ready: AppState.Ready, assetId: String?,
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
-                    error = validateAsset(name, ccy, kindOption, withholding)
+                    val newTicker = ticker.trim().ifBlank { null }.takeIf { it != existing?.ticker }
+                    error = validateAsset(name, ccy, kindOption, newTicker, withholding)
                     if (error != null) return@Button
                     vm.saveAsset(
                         id = assetId,
@@ -194,8 +196,9 @@ private fun withholdingFraction(pct: String): Double? {
     return BigDecimal(t).divide(HUNDRED_ASSET).toDouble()
 }
 
-private fun validateAsset(name: String, ccy: String, kind: KindOption, withholding: String): String? {
+private fun validateAsset(name: String, ccy: String, kind: KindOption, newTicker: String?, withholding: String): String? {
     if (name.isBlank()) return "Name required"
+    runCatching { AssetRules.checkTicker(newTicker) }.onFailure { return it.message }
     if (ccy.isBlank()) return "Currency required"
     if (kind == KindOption.Security && withholding.isNotBlank()) {
         val r = runCatching { BigDecimal(withholding.trim().removeSuffix("%").trim()) }.getOrNull()

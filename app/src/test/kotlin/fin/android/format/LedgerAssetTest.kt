@@ -1,5 +1,7 @@
 package fin.android.format
 
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertThrows
 import fin.android.domain.Asset
 import fin.android.domain.AssetKind
 import fin.android.domain.Money
@@ -91,5 +93,24 @@ class LedgerAssetTest {
             .putAsset(asset("a1", "MSCI World"))
             .addTransaction(LocalDate.parse("2026-01-01"), "acc1", "a1", TxKind.buy, BigDecimal.ONE, Money(BigDecimal("100"), "EUR"))
         assertTrue(runCatching { l.deleteAsset("a1") }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun refusesANameAsTicker() {
+        val e = assertThrows(IllegalArgumentException::class.java) {
+            Ledger.create(pw).putAsset(asset("a1", "Fictive Fund", ticker = "Fictive Fund"))
+        }
+        assertTrue(e.message!!.contains("not a market symbol"))
+    }
+
+    /** An older writer stored names there: such an asset still takes other edits. */
+    @Test
+    fun keepsAnOlderNameAsTickerEditable() {
+        val old = AssetDto("a1", AssetKind.SECURITY.wire, "Fictive Fund", ticker = "Old Fund Name", ccy = "EUR")
+        val dto = wireJson.encodeToJsonElement(AssetDto.serializer(), old).jsonObject
+        val l = Ledger.create(pw)
+            .append(listOf(Envelope("asset", Rfc3339.now(), dto)))
+            .putAsset(asset("a1", "Renamed", ticker = "Old Fund Name"))
+        assertEquals("Renamed", l.book.assets.getValue("a1").name)
     }
 }

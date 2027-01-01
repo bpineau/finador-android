@@ -30,17 +30,11 @@ class Ft(
     private data class Resolution(val xid: String, val name: String, val currency: String)
 
     override fun daily(ref: Ref, from: LocalDate): DailyData? {
-        val queries = buildList {
-            ref.isin?.takeIf { it.isNotEmpty() }?.let { add(it) }
-            ref.symbol?.takeIf { it.isNotEmpty() }?.let { add(it) }
-        }
-        if (queries.isEmpty()) return null
-        for (q in queries) {
-            val res = search(q) ?: continue
-            val data = series(res, from)
-            if (data != null && data.closes.isNotEmpty()) return data
-        }
-        return null
+        // Next to an ISIN the symbol is not searched for: the search could answer
+        // with another instrument than the one the ISIN names.
+        val query = ref.isin?.takeIf { it.isNotEmpty() } ?: ref.symbol?.takeIf { it.isNotEmpty() } ?: return null
+        val res = search(query) ?: return null
+        return series(res, from)?.takeIf { it.closes.isNotEmpty() }
     }
 
     /** Resolves a query (ISIN/ticker/name) through the FT securities search. */

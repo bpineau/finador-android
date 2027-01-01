@@ -26,6 +26,16 @@ object AssetRules {
         }
     }
 
+    /**
+     * A ticker is a market symbol or nothing: a name stored there is searched for
+     * at every quote, and a search by name may answer with another share class.
+     */
+    fun checkTicker(ticker: String?) {
+        require(ticker == null || ticker.none { it.isWhitespace() }) {
+            "ticker \"$ticker\" is not a market symbol (a name goes in the name)"
+        }
+    }
+
     private fun refsOf(a: Asset): List<String> =
         (listOf(a.id, a.ticker.orEmpty(), a.isin.orEmpty(), a.name) + a.aliases).filter { it.isNotBlank() }
 

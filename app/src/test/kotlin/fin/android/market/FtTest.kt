@@ -106,4 +106,14 @@ class FtTest {
         assertNull(ft().daily(Ref(symbol = null, isin = null), LocalDate.parse("2024-01-01")))
         assertEquals(0, server.requestCount)
     }
+
+    /** A search by the symbol could answer with another instrument than the ISIN's. */
+    @Test fun dailyAsksByIsinOnlyWhenItHasOne() {
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody("""{"data":{"security":[]}}"""))
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody(searchBody))
+        server.enqueue(FakeHttpServer.FakeResponse().setResponseCode(200).setBody(seriesBody))
+
+        assertNull(ft().daily(Ref(symbol = "Fictive Fund", isin = "LU0000000009"), LocalDate.parse("2024-01-01")))
+        assertEquals(1, server.requestCount)
+    }
 }

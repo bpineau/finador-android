@@ -73,12 +73,15 @@ object Quotes {
     fun current(offHours: Map<String, OffHoursPrint>, now: Instant): Map<String, OffHoursPrint> =
         offHours.filterValues { it.currentAt(now) }
 
+    /** How a warning names an asset: its ticker, or its name when it has none. */
+    private fun label(asset: Asset): String = asset.ticker ?: asset.name.ifBlank { asset.isin.orEmpty() }
+
     /**
      * What the holder is told when [asset]'s cached series belonged to another instrument and was
      * dropped. The repository discards such series before valuing, so it reports them itself.
      */
     fun instrumentChangedWarning(asset: Asset): String =
-        "${asset.ticker ?: asset.isin}: ticker, ISIN or currency changed - cached quotes dropped, history fetched again"
+        "${label(asset)}: ticker, ISIN or currency changed - cached quotes dropped, history fetched again"
 
     /**
      * What a refresh observed: the [market] to store (exactly what a plain [refresh] produces),
@@ -537,7 +540,7 @@ object Quotes {
         val assetWarnings = mutableListOf<String>()
         val restatement = restated(cached, daily.closes)
         if (restatement != null) {
-            val label = asset.ticker ?: asset.isin ?: asset.name
+            val label = label(asset)
             val full = multi.daily(Ref(asset.ticker, asset.isin), plan.floor, expectedCurrency = asset.ccy)
             if (full == null || !Units.same(full.currency, asset.ccy)) {
                 return AssetFetchOutcome.FailedRestatement(
